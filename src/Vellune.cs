@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Linq;
@@ -12,16 +12,30 @@ using System.Runtime.InteropServices;
 using System.Diagnostics;
 
 class Track {
- public string id,title,artist,album,path,lyrics;
+ public string id,title,artist,album,path,lyrics,image,song;
  public double seconds;
  public long stamp;
- public bool cover;
+ public bool cover,nativeLocal;
 }
 partial class Vellune:Form {
  [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int k,ref int v,int len);
  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
  [STAThread] static void Main(){
-  SetProcessDPIAware(); Application.EnableVisualStyles(); Application.Run(new Vellune());
+  try{
+   SetProcessDPIAware(); Application.EnableVisualStyles();
+   Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+   Application.ThreadException+=(s,e)=>LogStartup(e.Exception);
+   AppDomain.CurrentDomain.UnhandledException+=(s,e)=>LogStartup(e.ExceptionObject as Exception);
+   Application.Run(new Vellune());
+  }catch(Exception ex){LogStartup(ex);MessageBox.Show("Vellune could not start.\n"+ex.Message);}
+ }
+ static void LogStartup(Exception ex){
+  if(ex==null)return;
+  try{
+   string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SonoraWindows");
+   Directory.CreateDirectory(dir);
+   File.AppendAllText(Path.Combine(dir,"crash.log"),DateTime.UtcNow.ToString("o")+" "+ex+"\r\n\r\n");
+  }catch{}
  }
  WebView2 home=new WebView2(),apple;
  Panel cloud=new Panel();
@@ -47,18 +61,30 @@ partial class Vellune:Form {
   Controls.Add(home);Controls.Add(cloud);cloud.Visible=false;
   Shown+=async (s,e)=>{
    int dark=1;DwmSetWindowAttribute(Handle,20,ref dark,4);
+   TestLog("window shown");
    try{
     env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(root,"Web"));
+    TestLog("webview environment created");
     await home.EnsureCoreWebView2Async(env);
+    TestLog("webview control ready");
     var web=home.CoreWebView2;
     web.Settings.AreDefaultContextMenusEnabled=false;
     web.NavigationStarting+=(o,a)=>a.Cancel=a.Uri!=url;
     web.AddWebResourceRequestedFilter(url+"*",CoreWebView2WebResourceContext.All);
     web.WebResourceRequested+=Serve;
     web.WebMessageReceived+=(o,a)=>{if(a.Source==url)MessageFromPage(a.TryGetWebMessageAsString());};
+    if(testing){
+     web.NavigationCompleted+=(o,a)=>TestLog("navigation "+(a.IsSuccess?"ok":"failed "+a.WebErrorStatus));
+     web.ProcessFailed+=(o,a)=>TestLog("webview process failed "+a.ProcessFailedKind);
+    }
+    TestLog("navigating");
     web.Navigate(url);
    }catch(Exception ex){MessageBox.Show("Could not start Vellune. Check Microsoft Edge WebView2 Runtime.\n"+ex.Message);Close();}
   };
+ }
+ void TestLog(string text){
+  if(!testing)return;
+  try{File.AppendAllText(Path.Combine(root,"log.txt"),text+"\n");}catch{}
  }
  void Serve(object sender,CoreWebView2WebResourceRequestedEventArgs e){
   try{
@@ -89,7 +115,14 @@ partial class Vellune:Form {
    e.Response=env.CreateWebResourceResponse(f,partial?206:200,partial?"Partial Content":"OK",headers);
   }catch{e.Response=env.CreateWebResourceResponse(null,404,"Missing","");}
  }
- void Send(object data){home.CoreWebView2.PostWebMessageAsJson(json.Serialize(data));}
+ void Send(object data){
+  if(home.IsDisposed)return;
+  if(home.InvokeRequired){
+   try{home.BeginInvoke(new Action(()=>Send(data)));}catch{}
+   return;
+  }
+  try{if(home.CoreWebView2!=null)home.CoreWebView2.PostWebMessageAsJson(json.Serialize(data));}catch{}
+ }
  void Save(string name,string data){
   string dest=Path.Combine(root,name+".json");File.WriteAllText(dest+".tmp",data);
   if(File.Exists(dest))File.Replace(dest+".tmp",dest,null);else File.Move(dest+".tmp",dest);
@@ -100,10 +133,12 @@ partial class Vellune:Form {
  async void MessageFromPage(string msg){
   try{
    if(msg=="ready"){
+    TestLog("page ready");
     var raw=await Task.Run(()=>LoadData("library","[]"));
     var rows=await Task.Run(()=>new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.Deserialize<Track[]>(raw));
     foreach(var t in rows)tracks[t.id]=t;
     Send(new {kind="init",state=LoadData("state","{}"),rows,configured=File.Exists(TokenPath)});
+    RefreshNativeStatusLater();
     if(testing&&Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"){
      await Task.Delay(850);
      using(var f=File.Create(Path.Combine(root,"screen.png")))await home.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,f);
@@ -187,4 +222,3 @@ partial class Vellune:Form {
   }finally{busy=false;Send(new{kind="idle"});}
  }
 }
-

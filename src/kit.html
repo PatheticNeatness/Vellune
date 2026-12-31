@@ -1,4 +1,4 @@
-﻿<!doctype html><meta charset=utf-8><title>Vellune · MusicKit</title>
+<!doctype html><meta charset=utf-8><title>Vellune · MusicKit</title>
 <style>body{display:grid;place-items:center;height:90vh;background:#151419;color:white;text-align:center;font:16px Segoe UI}p{color:#c6bec9;max-width:460px}button{background:#ff8978;color:#25151c;border:0;border-radius:32px;padding:14px 28px;font:bold 15px Segoe UI;cursor:pointer}</style>
 <div><h1>Apple Music</h1><p id=msg>Loading Apple MusicKit…</p><button hidden id=login>Sign in with Apple</button></div>
 <script>
@@ -10,7 +10,7 @@ login.onclick=async()=>{try{authorized(await kit.authorize())}catch{msg.textCont
 document.addEventListener('musickitloaded',()=>post('sdk',{info:JSON.stringify([MusicKit.PlaybackBitrate,MusicKit.PlaybackStates,MusicKit.Events.playbackStateDidChange])}))
 async function configure(token){
  try{
- await MusicKit.configure({developerToken:token,app:{name:'Vellune',build:'0.3.0'}})
+ await MusicKit.configure({developerToken:token,app:{name:'Vellune',build:'0.4.0'}})
  kit=MusicKit.getInstance()
  if(MusicKit.PlaybackBitrate?.HIGH)kit.bitrate=MusicKit.PlaybackBitrate.HIGH
  kit.addEventListener(MusicKit.Events.playbackStateDidChange,()=>{
@@ -52,4 +52,3 @@ host.addEventListener('message',({data:m})=>{
 })
 </script>
 <script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" crossorigin="anonymous" onerror="msg.textContent='Unable to load MusicKit. Check your internet connection.'"></script>
-

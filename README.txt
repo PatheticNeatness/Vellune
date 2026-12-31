@@ -1,72 +1,149 @@
-VELLUNE FOR WINDOWS    |    Desktop preview 0.3    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.4    |    Windows x64
 
-Extract the entire ZIP to a writable folder and open Vellune.exe. Keep the DLLs
-next to it. This unsigned preview uses .NET Framework 4.8 and Microsoft Edge
-WebView2 Runtime. If the runtime is missing, install it from Microsoft:
+Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
+VelluneHelper.exe and the DLLs next to it. This unsigned build uses .NET Framework
+4.8 and Microsoft Edge WebView2 Runtime. If the WebView2 runtime is missing,
+install it from Microsoft:
 https://developer.microsoft.com/microsoft-edge/webview2/
 
 APPLE MUSIC SETUP
-Open Apple Music > Connect Apple Music. This preview requires a developer
-token issued for Apple Music API / MusicKit, plus a subscriber account.
-The token is a signed JWT. Generate it in your own developer environment.
+Open Apple Music > Connect Apple Music. This library step requires a developer
+token issued for Apple Music API / MusicKit and a subscriber account. The token
+is a signed JWT generated in your own developer environment:
 https://developer.apple.com/documentation/applemusicapi/generating-developer-tokens
-Never paste a private signing key, Apple password or Music User Token into
-the developer token field. The SDK runs at https://kit.sonora.invalid
-inside WebView2. Check any token origin restrictions against this origin.
-The app saves your developer token via Windows DPAPI for your Windows user.
-Sign in through Apple and authorize MusicKit. Use Reconnect on later launches.
-Use Replace developer token after expiry. Disconnect forgets the developer
-token and requests MusicKit sign-out. WebView2 may retain Apple login cookies.
+Never paste a private signing key, Apple password or Music User Token into the
+developer token field. The SDK runs at https://kit.sonora.invalid inside WebView2.
+Check any token origin restrictions against this origin. Vellune saves the
+developer token with Windows DPAPI for the current Windows user.
+MusicKit supplies the Apple Music library, playlist and catalog metadata. Use
+Reconnect on later launches. Use Replace developer token after expiry. Disconnect
+forgets the MusicKit developer token and requests MusicKit sign-out; WebView2 may
+retain Apple login cookies.
 
-The C# client reads songs and playlists through the Apple Music API. Open
-a playlist to retrieve its songs. Sync library refreshes both lists. Songs,
-Albums and Artists combine local music with your Apple library. Enter in
-the search box runs a catalog song search (first 25); typing filters the
-current view. Queue controls are shared. Cloud metadata is loaded per session.
-Favorites and playlist edits are local only. Apple IDs in local lists may be
-unavailable until the source library or playlist is loaded again.
+FAIRPLAY SIGN-IN
+Lossless playback and downloads need a separate native FairPlay sign-in. On the
+Apple Music page open Native FairPlay and choose Sign in. Vellune uses your Apple
+ID and supports two-factor authentication. Your password is passed only to the
+helper process and Apple over TLS; it is not saved. Verification codes are used
+for that sign-in only. The helper also needs a current native Apple session for
+playback and downloads. The MusicKit connection alone is not enough for ALAC.
 
-PROTECTED AUDIO
-Playback uses MusicKit JS in its own WebView2 component, without embedding
-the Apple Music website. It requests MusicKit HIGH (256 kbps in the SDK
-tested). Actual bitrate and playback eligibility depend on Apple and the
-runtime. No native Windows FairPlay, Apple lossless, offline Apple downloads,
-or Aurora processing. Local EQ cannot process protected tracks. Songs without
-a matching Apple catalog ID may be unavailable.
-Tested SDK loading, local playback, and simulated library/transport events.
-Subscriber authorization, live sync and protected playback remain unverified.
+The native Apple session files live under
+%LOCALAPPDATA%\SonoraWindows\native. They are not encrypted at rest; they are
+protected by your Windows user profile, so keep this folder private. Sign out
+from Native FairPlay to remove them. Downloaded audio lives under
+%LOCALAPPDATA%\SonoraWindows\downloads. Disconnect removes MusicKit metadata and
+library rows, but keeps native downloads.
+
+APPLE PLAYBACK AND QUALITY
+Open Audio quality from the sidebar or the Apple Music page. Available choices:
+High efficiency (HE-AAC), High quality (AAC 256), Lossless (ALAC up to 24/48)
+and Hi-Res Lossless (ALAC up to 24/192). Lossless choices need native FairPlay.
+When native FairPlay is not signed in, Apple playback falls back to MusicKit's
+High setting. Apple chooses the actual stream; a Hi-Res request can fall back to
+Lossless or to High. Audio quality shows the delivered codec, sample rate, bit
+depth, decoder and output details when native playback starts.
+
+Native playback can use the default shared Windows output or a named exclusive
+WASAPI endpoint. With Bit-perfect exclusive enabled, the helper opens the named
+device at the exact ALAC source rate and bit depth, with unity gain and no DSP.
+Vellune fixes the digital volume at 100% while bit-perfect is active. Use the
+volume control on your DAC, speakers or headphones. Bit-perfect requires a named
+exclusive device, stereo ALAC at 16 or 24 bits, and a device that accepts the
+source rate. If the track or device cannot satisfy it, playback reports an error
+instead of silently falling back to shared mode.
+
+Shared WASAPI can resample to the Windows mix format. Local EQ is not applied to
+Apple playback or downloaded ALAC. Quality, output and bit-perfect changes apply
+to the next native track. Actual output still depends on Windows, the device
+driver and any external processing after the selected WASAPI endpoint.
+
+OFFLINE DOWNLOADS
+Right-click an Apple Music track and choose Download Lossless or Download
+Hi-Res Lossless. Downloads run in the background one at a time and report
+progress on the Downloads page and in Audio quality. Only ALAC downloads are
+kept; if Apple delivers AAC instead, Vellune reports an error and removes the
+partial download. Completed tracks are decrypted ALAC .m4a files and appear in
+Downloads and the local library. They play offline through Vellune's native
+player even when MusicKit is disconnected; audio quality shows the actual source
+format. Downloaded tracks can use bit-perfect output when it is enabled.
+
+These files remain Apple content for your own offline listening under Apple's
+terms. They are not a license to redistribute music. Native downloads are
+separate from your MusicKit library rows. Vellune keeps re-downloaded files under
+a timestamped name if an older file is still open.
 
 LOCAL PLAYER
 Use Add music to import files or a folder including subfolders. The player
 references your originals. Re-import after adding tracks or changing tags.
-Missing tracks can be removed with the three-dot menu. Removing a song from
-the library leaves the original audio file alone. Playback format support
-depends on WebView2 and Windows codecs. Use unprotected audio files.
+Missing tracks can be removed with the three-dot menu. Removing a song from the
+library leaves the original audio file alone. Playback format support for
+imported files depends on WebView2 and Windows codecs; use unprotected files.
+Downloaded Apple ALAC tracks use the native path described above instead.
 
-Click a song to play. Right-click for playlist and queue actions. Use the
-plus next to Playlists to create a list. Click the title at bottom left for
-lyrics. Put a matching UTF-8 LRC file beside the track before import (for
-example Track.lrc beside Track.flac). Embedded plain lyrics are also read.
-Click the sliders at top right for local EQ. The queue icon is by the volume
-control. Minimize to keep playing. Closing the window stops the app.
+Click a song to play. Right-click for playlist, queue, and Apple download
+actions. Use the plus next to Playlists to create a list. Click the title at
+bottom left for lyrics or the current Apple audio chain. Put a matching UTF-8 LRC
+file beside the track before import (for example Track.lrc beside Track.flac).
+Embedded plain lyrics are also read. Click the sliders at top right for local EQ.
+The queue icon is by the volume control. Minimize to keep playing. Closing the
+window stops Vellune and its audio helpers.
 
 Space toggles playback. Ctrl + Left / Right skips tracks. Ctrl + K searches.
 Settings, file references, artwork and web profile are under
-%LOCALAPPDATA%\SonoraWindows. This legacy folder preserves Sonora settings. Use one instance at a time.
+%LOCALAPPDATA%\SonoraWindows. This legacy folder preserves Sonora settings. Use
+one instance at a time. Downloaded audio is under downloads and the native Apple
+profile is under native. Native session tokens are sensitive.
 
 BUILD
-The src directory contains the desktop source and icon. From a Windows
-PowerShell prompt run .\src\restore.ps1 and then .\src\build.ps1 with the app closed. The build uses
-the installed .NET Framework compiler and the adjacent redistributables.
-This is an independent desktop implementation inspired by
-https://github.com/PatheticNeatness/Takt
+The src directory contains the desktop source and icons. From Windows PowerShell
+run:
 
+    .\src\restore.ps1
+    .\src\build-helper.ps1
+    .\src\build.ps1
+    .\Vellune.exe
+
+The app build uses the installed .NET Framework compiler and adjacent
+redistributables. build-helper.ps1 needs Go 1.27.5 or newer (or set VELLUNE_GO to
+the Go executable) and builds VelluneHelper.exe from the bundled
+src\native\amcore-hiro-go\player\cmd\vellune-helper. The helper is CGO-free and
+targets Windows amd64. The release ZIP includes the compiled helper, so only
+the app build is needed when restoring that ZIP. If your PowerShell policy blocks
+scripts, run them through:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\build-helper.ps1
+
+Native helper source and license
+The helper is built from SyngUp/amcore-hiro-go (AGPL-3.0), with Vellune-specific
+commands derived from Takt's native helper. The complete corresponding source,
+including the AGPL license, is bundled in src/native/amcore-hiro-go. The new
+command is player/cmd/vellune-helper. The helper uses the same core FairPlay,
+ALAC, HLS and player packages as Takt. Vellune-specific changes are:
+  - account/login/download/device commands and an interactive JSON-lines player;
+  - native local-file playback for offline downloads;
+  - Windows DNS handling that keeps the operating system resolver when no
+    explicit DNS server is configured;
+  - VELLUNE_APPLE_USERNAME and VELLUNE_APPLE_PASSWORD environment names;
+  - a temporary Go workspace created by build-helper.ps1 so the bundled player
+    builds against the bundled helper source.
+Keep the bundled source and license with any redistributed Vellune build. See
+THIRD-PARTY-NOTICES.md for details.
+
+Other included components
 Microsoft.Web.WebView2 1.0.2903.40 (net462, win-x64 loader) is distributed
-under the included WebView2 license and notices.
+under the included WebView2 license and notices, as restored by restore.ps1.
 TagLibSharp 2.3.0 (net462) is an unmodified, replaceable LGPL 2.1 library.
 See TagLib-LICENSE.txt. Source and build instructions:
 https://github.com/mono/taglib-sharp
 https://www.nuget.org/packages/TagLibSharp/2.3.0
 No audio files, account information or test profiles are distributed.
 
-
+VERIFICATION
+The helper's local path was exercised with generated ALAC files, including a
+24-bit / 192 kHz file, through shared and exclusive WASAPI. The exclusive path
+reported 192 kHz, 24-bit s32le output and bit-perfect status on the test machine.
+The FairPlay sign-in/2FA relay and download persistence code were exercised with
+controlled mock helpers. Live Apple Music login, streaming and downloads depend
+on a subscriber account, storefront and catalog availability; use them only with
+your own account and follow Apple's terms.

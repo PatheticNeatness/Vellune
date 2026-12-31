@@ -1,0 +1,23 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.cloudflare/
+
+# Go build & test artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+coverage.html
+/amhelper-bin
+/cmd/amhelper/amhelper
+
+# arm64 lift harness data (key material, never committed)
+fairplay/data/

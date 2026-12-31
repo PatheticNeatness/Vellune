@@ -1,4 +1,4 @@
-﻿<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
 <title>Vellune</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#111014;color:#faf8fa;font:14px "Segoe UI",sans-serif;display:grid;grid-template-columns:215px 1fr;grid-template-rows:1fr 94px;height:100vh;user-select:none;--pink:#ff8978;--dim:#a49fae;color-scheme:dark}button,input,select{font:inherit;color:inherit;border:0;background:none;outline-offset:3px}button,select{cursor:pointer}button{display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:8px;border-radius:10px;font-weight:500;white-space:nowrap}button:hover{background:#ffffff10;color:white}button:active{transform:scale(.97)}svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}aside{background:#17161b;border-right:1px solid #ffffff0b;padding:24px 15px 16px;display:flex;flex-direction:column;overflow:auto}#brand{display:flex;align-items:center;gap:10px;font-size:23px;font-weight:650;letter-spacing:-.8px;padding:0 10px 29px}#brand svg{color:var(--pink);height:32px;width:32px;stroke-width:2.6}aside button{width:100%;justify-content:start;padding:11px 13px;color:#c2bdc9;gap:13px;margin:1px 0}aside .active,.on{color:var(--pink)!important}aside .active{background:#ff826e1a}aside small,.cap{font-size:11px;font-weight:700;letter-spacing:1.7px;text-transform:uppercase}aside small{display:flex;align-items:center;justify-content:space-between;margin:24px 9px 10px 13px;color:#918b9c}aside small button{width:auto;padding:3px}aside small svg{width:17px;height:17px}.spacer{flex:1}main{min-width:0;display:flex;flex-direction:column}header,.line,.controls,footer,.left{display:flex;align-items:center;gap:10px}header{padding:18px 32px;gap:14px}#find{display:flex;align-items:center;background:#201f25;color:var(--dim);padding:10px 14px;border-radius:12px;gap:9px;width:min(410px,55%);border:1px solid #ffffff08}#find input{outline:0;width:100%;min-width:0}kbd{font:12px Segoe UI;white-space:nowrap;color:#aaa5b1}#view{overflow:auto;flex:1;padding:2px 32px 30px;scrollbar-color:#423d49 transparent;scrollbar-width:thin}
@@ -9,6 +9,7 @@
 .row{display:grid;align-items:center;grid-template-columns:30px minmax(170px,1.4fr) minmax(75px,1fr) 40px 50px 35px;gap:8px;padding:7px 10px;border-radius:10px;color:var(--dim);font-size:13px;cursor:pointer}.row:hover,.group:hover{background:#ffffff0b}.row.playing{background:#ff877010}.row.playing b{color:var(--pink)}.labels{border-bottom:1px solid #ffffff12;padding-bottom:12px;border-radius:0;font-size:12px;cursor:auto}.row svg{width:17px}.art{width:43px;height:43px;border-radius:8px;flex:none;display:grid;place-items:center;background:linear-gradient(140deg,#664261,#30283e);color:#ffc7be;object-fit:cover}.cut,b,.by{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;min-width:0}b{color:#faf8fb;font-size:14px;font-weight:600}.by{font-size:12px;color:var(--dim);margin-top:3px}.left{min-width:0;text-align:left}.groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px}.group{display:block;white-space:normal;text-align:left;cursor:pointer;min-width:0;padding:10px;border-radius:12px}.group .art{width:100%;height:auto;aspect-ratio:1;margin-bottom:12px}
 footer{grid-column:1/-1;background:#1c1b21;border-top:1px solid #ffffff12;padding:0 24px;display:grid;grid-template-columns:1fr 1.45fr 1fr}footer .art{height:56px;width:56px}footer .left{gap:13px}footer button{color:#d4cedc;padding:6px}.controls{justify-content:center;gap:13px}.controls button:nth-child(3){border-radius:50%;background:var(--pink);color:#26141a;width:41px;height:41px}.time{font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums;margin-top:6px}input[type=range]{appearance:none;min-width:0;width:100%;height:4px;background:linear-gradient(to right,var(--pink) var(--pct,0%),#48454f var(--pct,0%));border-radius:4px;margin:7px 0;cursor:pointer}input[type=range]::-webkit-slider-thumb{appearance:none;width:10px;height:10px;border-radius:50%;background:#fff}#vol{max-width:88px}#right{justify-content:end;gap:5px}
 dialog,#menu{border:1px solid #ffffff15;background:#24222b;color:white;box-shadow:0 16px 70px #0008;padding:22px;border-radius:19px;width:min(440px,90%)}dialog::backdrop{background:#060509aa;backdrop-filter:blur(5px)}dialog .line{margin-bottom:13px}dialog input:not([type=range]){padding:12px;background:#151419;width:100%;border-radius:10px;margin-bottom:14px}#menu{position:fixed;z-index:4;width:222px;padding:6px;border-radius:13px}#menu button,#modal .choice{width:100%;justify-content:start;padding:11px}#toast{position:fixed;bottom:108px;left:50%;transform:translateX(-50%);padding:11px 20px;background:#f8e9e9;color:#241824;border-radius:12px;z-index:10}#lyrics{max-height:48vh;overflow:auto;scrollbar-width:thin}#lyrics button{display:block;width:100%;text-align:left;white-space:normal;font-size:20px;color:#a6a0ad;font-weight:600}#lyrics button.on{font-size:22px}#modal .art{width:84px;height:84px}#modal{max-height:85vh;overflow:auto}#modal .line input{flex:1}#modal label{width:70px}#modal output{width:54px;text-align:right}
+button:disabled{opacity:.45;cursor:default}.progress{height:4px;background:#3c3945;border-radius:4px;overflow:hidden;margin-top:7px}.progress span{display:block;height:100%;background:var(--pink)}#modal .choice{display:block;text-align:left;white-space:normal;border:1px solid transparent;margin:4px 0}#modal .choice b{font-size:14px}#modal .choice.on{border-color:var(--pink);background:#ff826e1a}#modal select{width:100%}
 @media(max-width:1020px){body{grid-template-columns:180px 1fr}header,#view{padding-left:20px;padding-right:20px}footer{padding:0 12px;grid-template-columns:1fr 1.25fr 1fr}#vol{max-width:55px}.controls{gap:6px}#hero{padding:22px}#disc{right:-11%}aside{padding-left:9px;padding-right:9px}kbd{display:none}}
 </style>
 <aside><div id=brand></div><div id=nav></div><small>Playlists<button id=newlist title="New playlist"></button></small><div id=lists></div><div class=spacer></div><div id=bottom></div></aside>
@@ -20,24 +21,27 @@ const $=id=>document.getElementById(id),host=window.chrome.webview,send=s=>host.
 const icons={
 wave:'M2 10v4M7 6v12M12 2v20M17 7v10M22 9v6',plus:'M12 5v14M5 12h14',songs:'M9 18V5l12-3v13M9 18a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M21 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M9 9l12-3',album:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',artist:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a8 6 0 0 1 16 0v2',heart:'M12 21L3 12C-2 5 7-1 12 6 17-1 26 5 21 12Z',recent:'M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l4 2',list:'M3 5h17M3 11h10M3 17h7M18 10v8a3 2.5 0 1 1-3-2.5h3l0-6 4 1',search:'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6',folder:'M2 19V5q0-2 2-2h6l3 4h7q2 0 2 2v10q0 2-2 2H4q-2 0-2-2ZM2 10h20',eq:'M4 3v6m0 4v8M12 3v11m0 4v3M20 3v3m0 4v11M1 9h6v4H1zM9 14h6v4H9zM17 6h6v4h-6z',play:'M6 3l14 9-14 9Z',pause:'M6 4h4v16H6zM14 4h4v16h-4z',next:'M4 5l12 7-12 7zM19 5v14',prev:'M20 5L8 12l12 7zM5 5v14',shuffle:'M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3',repeat:'M3 12V9q0-4 4-4h13l-3-3m3 3-3 3M21 12v3q0 4-4 4H4l3 3m-3-3 3-3',volume:'M3 9h4l5-5v16l-5-5H3zM16 9q3 3 0 6M19 6q6 6 0 12',mute:'M3 9h4l5-5v16l-5-5H3zM16 10l5 5m0-5-5 5',lyrics:'M3 4h18v13H9l-6 4ZM7 9h10M7 13h7',more:'M4 12h.2M12 12h.2M20 12h.2',close:'M5 5l14 14M5 19 19 5',apple:'M4 3h16q2 0 2 2v14q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM10 15V8l7-1v7m-7 1a2 2 0 1 1-2-2h2m7 1a2 2 0 1 1-2-2h2'}
 const icon=(n,fill=false)=>'<svg viewBox="0 0 24 24"><path d="'+icons[n]+'" style="'+(fill||['play','pause','prev','next'].includes(n)?'fill:currentColor;':'')+(n=='more'?'stroke-width:4':'')+'"/></svg>'
+icons.download='M12 3v12M7 10l5 5 5-5M4 21h16'
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
 const btn=(i,t,fn,cls='',label='')=>'<button class="'+cls+'" title="'+esc(t)+'" aria-label="'+esc(t)+'" onclick="'+fn+'">'+icon(i,cls=='on'&&i=='heart')+label+'</button>'
 const time=s=>Math.floor((s||0)/60)+':'+String(Math.floor((s||0)%60)).padStart(2,'0')
-let S={fav:[],lists:[],history:[],queue:[],idx:-1,vol:75,eq:[0,0,0,0,0],repeat:0,shuffle:false,sort:'Title'},db=new Map(),page='songs',sub='',shown=[],current='',timer,ctx,bands,pre,lines=[],lastLine=-1,limit=100,scanning=false
+let S={fav:[],lists:[],history:[],queue:[],idx:-1,vol:75,eq:[0,0,0,0,0],repeat:0,shuffle:false,sort:'Title',quality:'lossless',device:'',bitPerfect:false},db=new Map(),page='songs',sub='',shown=[],current='',timer,ctx,bands,pre,lines=[],lastLine=-1,limit=100,scanning=false
 const save=()=>send('save:'+JSON.stringify(S)),track=()=>db.get(current)
 const art=t=>t?.image?'<img loading=lazy class=art src="'+esc(t.image)+'">':t?.cover?'<img loading=lazy class=art src="/art/'+t.id+'?v='+t.stamp+'">':'<div class=art>'+icon('songs')+'</div>'
-function note(text){clearTimeout(timer);$('toast').hidden=false;$('toast').textContent=text;timer=setTimeout(()=>$('toast').hidden=true,3200)}
+function note(text,ms=3200){clearTimeout(timer);$('toast').hidden=false;$('toast').textContent=text;timer=setTimeout(()=>$('toast').hidden=true,ms)}
 function go(p,s=''){page=p;sub=s;$('q').value='';limit=100;$('view').scrollTop=0;render()}
-const names={songs:'Songs',album:'Albums',artist:'Artists',heart:'Favorites',recent:'Recently played',queue:'Play queue'}
+const names={songs:'Songs',album:'Albums',artist:'Artists',heart:'Favorites',recent:'Recently played',queue:'Play queue',downloads:'Downloads'}
 function nav(){
- $('nav').innerHTML=btn('apple','Apple Music',"go('apple')",String(page).startsWith('am')||page=='apple'?'active':'','Apple Music')+'<small>Library</small>'+Object.keys(names).slice(0,5).map(k=>btn(k,names[k],"go('"+k+"')",page==k?'active':'',names[k])).join('')
+ $('nav').innerHTML=btn('apple','Apple Music',"go('apple')",String(page).startsWith('am')||page=='apple'?'active':'','Apple Music')+btn('download','Downloads',"go('downloads')",page=='downloads'?'active':'','Downloads')+'<small>Library</small>'+Object.keys(names).slice(0,5).map(k=>btn(k,names[k],"go('"+k+"')",page==k?'active':'',names[k])).join('')
  $('lists').innerHTML=S.lists.map((l,i)=>btn('list',l.name,"go("+i+")",page===i?'active':'','<span class=cut>'+esc(l.name)+'</span>')).join('')
 }
 function render(){
  nav()
  if(page=='apple')return cloudHome()
- let list=typeof page=='number'?S.lists[page]:null,ordered=list?.ids||({amsongs:amSongs,amresults:results,heart:S.fav,recent:S.history,queue:S.queue})[page]
+ let list=typeof page=='number'?S.lists[page]:null,downloadsList=[...db.values()].filter(t=>t.nativeLocal).map(t=>t.id)
+ let ordered=list?.ids||({amsongs:amSongs,amresults:results,downloads:downloadsList,heart:S.fav,recent:S.history,queue:S.queue})[page]
  let rows=ordered?ordered.map(id=>db.get(id)).filter(Boolean):[...db.values()].filter(t=>!t.apple||t.inLibrary)
+ if(!ordered){let dlSongs=new Set([...db.values()].filter(t=>t.nativeLocal).map(t=>t.song));rows=rows.filter(t=>!(t.apple&&dlSongs.has(t.song)))}
  const key=t=>page=='album'?t.album:t.artist
  if(sub)rows=rows.filter(t=>key(t)==sub)
  let q=$('q').value.trim().toLowerCase()
@@ -54,7 +58,8 @@ function render(){
  if(count&&!group&&!hero&&!q)html+=actions
  if(!ordered&&count&&!group)html+='<select aria-label="Sort tracks" onchange="S.sort=this.value;save();render()">'+['Title','Artist','Album','Newest'].map(o=>'<option '+(o==S.sort?'selected':'')+'>'+o+'</option>').join('')+'</select>'
  html+='</div>'
- if(!count)html+='<div id=empty>'+icon(q?'search':'songs')+'<h3>'+(q?'No matching tracks':empty?'No songs yet':list?'This playlist is empty':page=='recent'?'No listening history':page=='queue'?'Your queue is empty':page=='heart'?'No favorites yet':'No music yet')+'</h3><p>'+(q?'Try another title, artist or album.':empty?'Add a folder or choose individual audio files.':list?'Use the ••• menu on a song to add it here.':page=='heart'?'Click the heart on a song to save it here.':'Play a song from your library to get started.')+'</p>'+(empty?btn('apple','Apple Music',"go('apple')",'on','Open Apple Music'):btn('songs','Songs',"go('songs')",'secondary','Browse songs'))+'</div>'
+ if(page=='downloads')html+=downloadProgressHtml()
+ if(!count)html+='<div id=empty>'+icon(q?'search':page=='downloads'?'download':'songs')+'<h3>'+(q?'No matching tracks':empty?'No songs yet':list?'This playlist is empty':page=='recent'?'No listening history':page=='queue'?'Your queue is empty':page=='heart'?'No favorites yet':page=='downloads'?'No downloads yet':'No music yet')+'</h3><p>'+(q?'Try another title, artist or album.':empty?'Add a folder or choose individual audio files.':list?'Use the ••• menu on a song to add it here.':page=='heart'?'Click the heart on a song to save it here.':page=='downloads'?'Right-click an Apple Music song and choose Download Lossless or Download Hi-Res Lossless. Completed downloads stay here and play offline.':'Play a song from your library to get started.')+'</p>'+(empty?btn('apple','Apple Music',"go('apple')",'on','Open Apple Music'):btn('songs','Songs',"go('songs')",'secondary','Browse songs'))+'</div>'
  else if(group){
  let groups=new Map();rows.forEach((t,i)=>{let item=groups.get(key(t));if(item)item.n++;else groups.set(key(t),{i,n:1})})
  html+='<div class=groups>'+[...groups].sort(([x],[y])=>x.localeCompare(y)).map(([k,{i,n}])=>'<div class=group onclick="go(page,shown['+i+'].'+page+')">'+art(rows[i])+'<b>'+esc(k)+'</b><span class=by>'+n+' tracks</span></div>').join('')+'</div>'
@@ -73,7 +78,7 @@ function popup(e,items){
  m.hidden=false;m.style.left=Math.min(e.clientX,innerWidth-m.offsetWidth-8)+'px';m.style.top=Math.min(e.clientY,innerHeight-m.offsetHeight-8)+'px'
 }
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('#menu'))$('menu').hidden=true})
-function modal(title,body){let d=$('modal');d.innerHTML='<div class=line><h2 class=cut>'+esc(title)+'</h2><div class=spacer></div>'+btn('close','Close',"$('modal').close()")+'</div>'+body;d.showModal()}
+function modal(title,body,kind=''){let d=$('modal');d.dataset.kind=kind;d.innerHTML='<div class=line><h2 class=cut>'+esc(title)+'</h2><div class=spacer></div>'+btn('close','Close',"$('modal').close()")+'</div>'+body;d.showModal()}
 function confirmDo(title,msg,fn){modal(title,'<p>'+esc(msg)+'</p><button class=primary id=yes>Remove</button>');$('yes').onclick=()=>{$('modal').close();fn()}}
 function editList(id,rename=false){
  modal(rename?'Rename playlist':'New playlist','<form id=create><input required maxlength=70 id=name placeholder="Playlist name"><button class=primary>Save playlist</button></form>')
@@ -91,7 +96,7 @@ function options(e,i){
  modal('Add to playlist','<button class=choice onclick="editList(\''+id+'\')">＋ New playlist</button>'+S.lists.map((l,i)=>'<button class=choice data-list="'+i+'"><span class=cut>'+esc(l.name)+'</span></button>').join(''))
  $('modal').querySelectorAll('[data-list]').forEach(b=>b.onclick=()=>{let l=S.lists[b.dataset.list];if(!l.ids.includes(id))l.ids.push(id);save();render();$('modal').close();note('Saved to '+l.name)})
  }],['Show in Explorer',()=>send('show:'+id)]]
- if(t.apple)items.pop();if(typeof page=='number')items.push(['Remove from playlist',()=>{let l=S.lists[page];l.ids=l.ids.filter(x=>x!=id);save();render()}])
+ if(t.apple){items.pop();if(native.available)items.push(['Download Lossless',()=>downloadSong(id,'lossless')],['Download Hi-Res Lossless',()=>downloadSong(id,'hires')])}if(typeof page=='number')items.push(['Remove from playlist',()=>{let l=S.lists[page];l.ids=l.ids.filter(x=>x!=id);save();render()}])
  if(page=='queue'&&!$('q').value&&i!=S.idx)items.push(['Remove from queue',()=>{S.queue.splice(i,1);if(i<S.idx)S.idx--;save();render()}])
  if(!t.apple)items.push(['Remove from library',()=>scanning?note('Wait for import to finish'):confirmDo('Remove song?',t.title+' will stay on disk.',()=>send('remove:'+id))]);popup(e,items)
 }
@@ -99,8 +104,9 @@ function player(){
  const t=track()
  $('now').style.cursor='pointer';$('now').innerHTML=art(t)+'<div class=cut><b>'+esc(t?.title||'Nothing playing')+'</b><span class=by>'+esc(t?.artist||'Choose a song')+'</span></div>'+(t?btn('heart','Favorite','event.stopPropagation();favorite(current)',S.fav.includes(current)?'on':''):'')
  $('transport').innerHTML=btn('shuffle','Shuffle','toggleShuffle()',S.shuffle?'on':'')+btn('prev','Previous','previous()')+btn(media().paused?'play':'pause',media().paused?'Play':'Pause','toggle()')+btn('next','Next','next()')+btn('repeat',['Repeat off','Repeat all','Repeat one'][S.repeat],'S.repeat=(S.repeat+1)%3;save();player()',S.repeat?'on':'',S.repeat==2?'1':'')
- $('mute').innerHTML=icon(a.muted||!a.volume?'mute':'volume')
- $('vol').value=S.vol;paint($('vol'));tick()
+ let locked=volumeLocked()
+ $('mute').innerHTML=icon(locked?'volume':(a.muted||!a.volume?'mute':'volume'))
+ $('vol').disabled=locked;$('vol').value=locked?100:S.vol;paint($('vol'));tick()
 }
 function paint(el){el.style.setProperty('--pct',el.value/el.max*100+'%')}
 function tick(){
@@ -112,7 +118,7 @@ function tick(){
  }
 }
 function lyrics(){
- let t=track();if(t?.apple){modal('Apple Music','<div class=left>'+art(t)+'<div class=cut><b>'+esc(t.title)+'</b><p>'+esc(t.artist)+'</p></div></div><p>Protected playback by MusicKit. Lossless and local EQ are unavailable.</p>');return}if(!t)return note('Play a song first')
+ let t=track();if(t?.apple||t?.nativeLocal){modal('Now playing','<div class=left>'+art(t)+'<div class=cut><b>'+esc(t.title)+'</b><p>'+esc(t.artist)+'</p></div></div><div id=appleNowPlaying>'+(qualityNow()||'<p>Apple Music audio. Open Audio quality for the playback chain.</p>')+'</div><div class="line">'+btn('eq','Audio quality','quality()','secondary','Audio quality')+'</div>');$('modal').dataset.kind='nowPlaying';return}if(!t)return note('Play a song first')
  lines=[];lastLine=-1
  for(let line of (t.lyrics||'').split(/\r?\n/))for(let m of line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g))lines.push([60*+m[1]+ +m[2],line.replace(/\[.*?\]/g,'').trim()])
  lines.sort((x,y)=>x[0]-y[0])
@@ -159,8 +165,8 @@ a.onended=()=>{if(S.repeat==2){load(S.idx)}else if(S.idx+1<S.queue.length||S.rep
 a.onplaying=()=>{S.history=[current,...S.history.filter(id=>id!=current)].slice(0,100);save();player();if(page=='recent')render()}
 a.onpause=player;a.ontimeupdate=a.ondurationchange=tick
 $('seek').oninput=e=>{if(media().duration)seekTo(media().duration*e.target.value/1000)}
-$('vol').oninput=e=>{S.vol=+e.target.value;a.volume=S.vol/100;a.muted=false;cloudVolume();player()};$('vol').onchange=save
-$('mute').onclick=()=>{a.muted=!a.muted;cloudVolume();player()}
+$('vol').oninput=e=>{if(volumeLocked())return;S.vol=+e.target.value;a.volume=S.vol/100;a.muted=false;cloudVolume();player()};$('vol').onchange=save
+$('mute').onclick=()=>{if(volumeLocked()){note('Bit-perfect output keeps digital volume at 100%. Use your output device volume.');return}a.muted=!a.muted;cloudVolume();player()}
 $('queue').onclick=()=>go('queue');$('words').onclick=$('now').onclick=lyrics
 $('sound').onclick=sound;$('newlist').onclick=()=>editList()
 $('brand').innerHTML='<img width=36 height=36 src=/icon.png alt>Vellune';$('glass').innerHTML=icon('search')
@@ -182,6 +188,7 @@ document.onkeydown=e=>{
 if('mediaSession' in navigator)for(let [k,fn] of Object.entries({play:resume,pause:()=>isAM()?am('pause'):a.pause(),nexttrack:next,previoustrack:previous}))navigator.mediaSession.setActionHandler(k,fn)
 host.addEventListener('message',e=>{
  let m=e.data
+ if(nativeEvent(m))return
  if(['response','connected','disconnected','status','ended','kitError'].includes(m.kind))return cloudEvent(m)
  if(m.kind=='note')return note(m.text)
  if(m.kind=='busy'||m.kind=='idle'){scanning=m.kind=='busy';$('importer').disabled=scanning;$('importer').innerHTML=icon('plus')+(scanning?'Importing…':'Add music');return}
@@ -211,5 +218,3 @@ async function selfTest(){
 }
 addEventListener('error',e=>send('test:error '+e.message+' '+e.lineno));addEventListener('unhandledrejection',e=>send('test:error '+e.reason));send('ready')
 </script>
-
-

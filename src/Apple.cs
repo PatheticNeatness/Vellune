@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Threading.Tasks;
 using System.Net.Http;
@@ -55,18 +55,37 @@ partial class Vellune {
   web.Navigate(KitOrigin);
  }
  async Task AppleRequest(string request){
-  var m=json.Deserialize<Dictionary<string,string>>(request);
-  var cmd=m["cmd"];
-  if(cmd=="connect"){await StartKit(m["token"]);return;}
+  var m=json.Deserialize<Dictionary<string,object>>(request);
+  var cmd=Str(m,"cmd");
+  if(cmd=="connect"){await StartKit(Str(m,"token"));return;}
   if(cmd=="forget"){
    userToken=developer=null;
    if(File.Exists(TokenPath))File.Delete(TokenPath);
    if(apple!=null){if(apple.CoreWebView2!=null)KitMessage(new{cmd="logout"});ShowKit(false);}
    Send(new{kind="disconnected"});return;
   }
+  if(cmd=="nativeStatus"){await RefreshNativeStatus();return;}
+  if(cmd=="nativeLogin"){await StartNativeLogin(Str(m,"username"),Str(m,"password"));return;}
+  if(cmd=="nativeLoginCode"){SendNativeLoginCode(Str(m,"code"));return;}
+  if(cmd=="nativeLoginResend"){SendNativeLoginResend();return;}
+  if(cmd=="nativeLoginCancel"){EndNativeLogin();await RefreshNativeStatus();Send(new{kind="nativeLoginDone"});return;}
+  if(cmd=="nativeLogout"){await SignOutNative();return;}
+  if(cmd=="nativeDevices"){await SendNativeDevices();return;}
+  if(cmd=="nativeDownload"){
+   var meta=m.ContainsKey("meta")?m["meta"] as Dictionary<string,object>:null;
+   await DownloadNativeSong(Str(m,"song"),Str(m,"quality"),meta);return;
+  }
+  if(cmd=="play"){await NativePlay(m);return;}
+  if(cmd=="playfile"){NativePlayFile(m);return;}
+  if(cmd=="pause"||cmd=="resume"||cmd=="seek"||cmd=="volume"||cmd=="stop"){
+   bool useNative;
+   lock(nativeStateLock)useNative=nativeActive||(cmd=="stop"&&nativePlayer!=null&&!nativePlayer.HasExited);
+   if(useNative&&NativeTransport(m))return;
+   KitMessage(m);return;
+  }
   if(String.IsNullOrEmpty(userToken)){Send(new{kind="kitError",text="Connect Apple Music first."});return;}
   if(cmd=="get"){
-   string path=m["path"],session=userToken;
+   string path=Str(m,"path"),session=userToken;
    try{
     if(!(path.StartsWith("/v1/me/")||path.StartsWith("/v1/catalog/"))||path.Contains(".."))throw new Exception("Invalid library path.");
     using(var req=new HttpRequestMessage(HttpMethod.Get,"https://api.music.apple.com"+path)){
@@ -76,11 +95,10 @@ partial class Vellune {
       if(!result.IsSuccessStatusCode)throw new Exception("Apple Music returned "+(int)result.StatusCode+". Check your subscription and developer token.");
       string body=await result.Content.ReadAsStringAsync();
       if(session!=userToken)throw new Exception("Session changed.");
-      Send(new{kind="response",id=m["id"],body});
+      Send(new{kind="response",id=Str(m,"id"),body});
      }
     }
-   }catch(Exception ex){Send(new{kind="response",id=m["id"],error=ex.Message});}
-  }else if(cmd=="play"||cmd=="pause"||cmd=="resume"||cmd=="volume"||cmd=="seek"||cmd=="stop")KitMessage(m);
+   }catch(Exception ex){Send(new{kind="response",id=Str(m,"id"),error=ex.Message});}
+  }
  }
 }
-
