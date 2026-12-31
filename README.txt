@@ -1,4 +1,4 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.4.4    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.4.5    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and the DLLs next to it. This build uses .NET Framework
@@ -12,13 +12,18 @@ activates the existing window instead of contending for the same WebView2
 profile. If the main Web profile is still in use by the older Sonora app, an
 old Vellune build or a lingering WebView2 process, Vellune retries it briefly
 and then uses WebFallback or a temporary WebTemporary-* profile so the app can
-start. If you see the "fallback profile" notice, reconnect Apple Music/MusicKit
-if needed. The main Web profile, local library, downloads and native FairPlay
-session are preserved. If controller creation still reports ERR_BUSY, Vellune
-hands off to a clean child process with a fresh WebRecovery-* profile. Close the
-older app to return to the normal profile.
+start. For every attempt Vellune forces the Windows process environment
+variable WEBVIEW2_USER_DATA_FOLDER to that exact folder. This prevents an
+inherited WebView2 environment override from forcing every fallback back onto
+the same locked profile. If you see the "fallback profile" notice, reconnect
+Apple Music/MusicKit if needed. The main Web profile, local library, downloads
+and native FairPlay session are preserved. Close the older app to return to the
+normal profile.
 Startup failures are recorded in %LOCALAPPDATA%\SonoraWindows\crash.log.
-If startup still fails after the clean-process retry, repair or reinstall Microsoft Edge WebView2 Runtime and check that log; it records the installed runtime version.
+If startup still fails, close other Vellune or Sonora windows, then repair or
+reinstall Microsoft Edge WebView2 Runtime and check that log. It records the
+installed runtime version, any inherited WEBVIEW2_USER_DATA_FOLDER, and the
+profile WebView2 actually used.
 
 APPLE MUSIC SETUP
 Open Apple Music > Connect Apple Music. This library step requires a developer
