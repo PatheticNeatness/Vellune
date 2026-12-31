@@ -1,0 +1,112 @@
+name: Signed release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+
+      - name: Validate tag against Version.cs
+        shell: pwsh
+        run: |
+          $source = Get-Content src/Version.cs -Raw
+          $match = [regex]::Match($source, 'AssemblyVersion\("(\d+\.\d+\.\d+)\.0"\)')
+          if (!$match.Success) { throw 'Could not read the version from src/Version.cs.' }
+          $version = $match.Groups[1].Value
+          if ("${{ github.ref_name }}" -ne "v$version") {
+            throw "Tag ${{ github.ref_name }} does not match Version.cs version $version."
+          }
+
+      - name: Restore dependencies
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./src/restore.ps1
+
+      - name: Build native helper
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./src/build-helper.ps1
+
+      - name: Import code-signing certificate
+        shell: pwsh
+        env:
+          PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PFX_BASE64)) {
+            throw 'Repository secret WINDOWS_CODESIGN_PFX_BASE64 is not configured.'
+          }
+          if ([string]::IsNullOrEmpty($env:PFX_PASSWORD)) {
+            throw 'Repository secret WINDOWS_CODESIGN_PFX_PASSWORD is not configured.'
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'vellune-codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+          $password = ConvertTo-SecureString $env:PFX_PASSWORD -AsPlainText -Force
+          $certificate = Import-PfxCertificate -FilePath $pfx -CertStoreLocation 'Cert:\CurrentUser\My' -Password $password
+          Remove-Item -LiteralPath $pfx -Force
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "VELLUNE_SIGN_THUMBPRINT=$($certificate.Thumbprint)`n")
+
+      - name: Build Vellune and sign release binaries
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./src/build.ps1
+
+      - name: Verify Authenticode signatures
+        shell: pwsh
+        run: |
+          $signatures = Get-AuthenticodeSignature .\Vellune.exe, .\VelluneHelper.exe
+          $invalid = $signatures | Where-Object {
+            $_.Status -ne 'Valid' -or !$_.SignerCertificate -or !$_.TimeStamperCertificate
+          }
+          if ($invalid) {
+            $invalid | Format-List Path, Status, StatusMessage, SignerCertificate, TimeStamperCertificate
+            throw 'Signed release verification failed.'
+          }
+          $signatures | Format-List Path, Status, SignerCertificate, TimeStamperCertificate
+
+      - name: Package release
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./src/package-release.ps1
+          $match = [regex]::Match((Get-Content src/Version.cs -Raw), 'AssemblyVersion\("(\d+\.\d+\.\d+)\.0"\)')
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_VERSION=$($match.Groups[1].Value)`n")
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:RELEASE_VERSION
+          $zip = "Vellune-$version-Windows-x64.zip"
+          $checksum = "$zip.sha256"
+          $hash = (Get-Content $checksum -Raw).Trim().Split(' ')[0]
+          $notes = "Vellune $version for Windows x64.`n`nSHA-256: $hash`n`nAuthenticode-signed release."
+          Set-Content -LiteralPath 'release-notes.md' -Value $notes -Encoding utf8
+          gh release view $env:TAG --repo $env:REPO *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG $zip $checksum --clobber --repo $env:REPO
+          } else {
+            gh release create $env:TAG $zip $checksum --title "Vellune $version" --notes-file release-notes.md --repo $env:REPO
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publish failed.' }
+
+      - name: Remove temporary signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:VELLUNE_SIGN_THUMBPRINT) {
+            Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $env:VELLUNE_SIGN_THUMBPRINT) -Force -ErrorAction SilentlyContinue
+          }

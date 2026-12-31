@@ -1,4 +1,4 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.4.2    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.4.3    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and the DLLs next to it. This build uses .NET Framework
@@ -15,6 +15,7 @@ and then uses WebFallback or a temporary WebTemporary-* profile so the app can
 start. If you see the "fallback profile" notice, reconnect Apple Music/MusicKit
 if needed. The main Web profile, local library, downloads and native FairPlay
 session are preserved. Close the older app to return to the normal profile.
+Startup failures are recorded in %LOCALAPPDATA%\SonoraWindows\crash.log.
 
 APPLE MUSIC SETUP
 Open Apple Music > Connect Apple Music. This library step requires a developer

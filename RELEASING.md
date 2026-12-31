@@ -109,9 +109,65 @@ published as the final release.
   zip before extraction may also help with Explorer-launch warnings. This is a
   workaround, not a substitute for signing.
 
+### Let's Encrypt is not a code-signing CA
+
+Let's Encrypt issues free TLS server certificates for websites. Those
+certificates carry the server-authentication EKU, not the Code Signing EKU, and
+are not accepted by Authenticode or SmartScreen as application signatures. They
+cannot replace a code-signing certificate. For open-source projects, the free
+alternative is SignPath Foundation; the certificate is issued to SignPath
+Foundation, requires an OSI-approved project license and a published code-signing
+policy, and each release is approved through SignPath. A paid OV/EV certificate
+is issued to your validated identity. Microsoft Artifact Signing (formerly
+Trusted Signing) is another paid route with its own Azure and identity-validation
+requirements.
+
+## Automated signed releases
+
+`.github/workflows/release.yml` builds, signs, verifies, packages, and publishes
+a GitHub Release when a `v<version>` tag is pushed. It validates that the tag
+matches `src/Version.cs` and fails before publishing if either secret is missing
+or if either signature is not `Valid` with a timestamp.
+
+Configure these GitHub repository secrets:
+
+| Secret | Value |
+| --- | --- |
+| `WINDOWS_CODESIGN_PFX_BASE64` | Base64 encoding of the code-signing PFX (certificate and private key) |
+| `WINDOWS_CODESIGN_PFX_PASSWORD` | Password for that PFX |
+
+Create the base64 text locally without putting the password in repository files:
+
+```powershell
+[Convert]::ToBase64String(
+    [IO.File]::ReadAllBytes('C:\secure\vellune-codesign.pfx')
+) | Set-Clipboard
+```
+
+Paste it into GitHub Settings -> Secrets and variables -> Actions, then add the
+password as a separate secret. The certificate must be publicly trusted, have the
+Code Signing EKU, include a private key, and be PFX-exportable. Certificates that
+only exist on a USB hardware token or a provider-specific HSM need that provider's
+signing integration instead of the workflow's "Import code-signing certificate"
+step.
+
+After the secrets are configured:
+
+```powershell
+git tag v0.4.3
+git push origin v0.4.3
+```
+
+The workflow uploads `Vellune-<version>-Windows-x64.zip` and its `.sha256` file.
+The signing certificate is removed from the ephemeral Windows runner when the job
+finishes. SignPath Foundation and Microsoft Artifact Signing do not expose a
+portable PFX in the same way, so using either of them requires replacing the
+import step with that provider's official signing action.
+
 ## Tagging and publishing
 
-After signing and final checks, upload the ZIP and its SHA-256 in the GitHub
-Release notes. If you create a git tag, use `v<version>` and point it at the
-release commit. Publish the release only after the signature of both
-executables reports `Valid`.
+Push a `v<version>` tag only after the version bump is merged and the signing
+secrets are installed. The release workflow validates the tag, signs both
+executables, verifies both signatures are `Valid` with timestamps, and publishes
+the ZIP and checksum. If the workflow is not used, upload the ZIP and its SHA-256
+manually and publish only after checking `Get-AuthenticodeSignature`.

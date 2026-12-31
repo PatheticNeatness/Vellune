@@ -67,10 +67,13 @@ partial class Vellune:Form {
  }
  static void LogStartup(Exception ex){
   if(ex==null)return;
+  LogStartupText(ex.ToString());
+ }
+ static void LogStartupText(string text){
   try{
    string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SonoraWindows");
    Directory.CreateDirectory(dir);
-   File.AppendAllText(Path.Combine(dir,"crash.log"),DateTime.UtcNow.ToString("o")+" "+ex+"\r\n\r\n");
+   File.AppendAllText(Path.Combine(dir,"crash.log"),DateTime.UtcNow.ToString("o")+" "+text+"\r\n\r\n");
   }catch{}
  }
  WebView2 home=new WebView2(),apple;
@@ -81,6 +84,7 @@ partial class Vellune:Form {
  bool busy,testing=Environment.GetEnvironmentVariable("VELLUNE_SELFTEST")=="1";
  CoreWebView2Environment env;
  bool webProfileFallback;
+ string startupStage="starting";
  const string url="https://desktop.sonora.invalid/";
  Vellune(){
   if(testing)root=Path.Combine(Application.StartupPath,Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"?"empty":"test");
@@ -100,10 +104,7 @@ partial class Vellune:Form {
    int dark=1;DwmSetWindowAttribute(Handle,20,ref dark,4);
    TestLog("window shown");
    try{
-    env=await CreateWebEnvironment();
-    TestLog("webview environment created");
-    await home.EnsureCoreWebView2Async(env);
-    TestLog("webview control ready");
+    await StartWebView();
     var web=home.CoreWebView2;
     web.Settings.AreDefaultContextMenusEnabled=false;
     web.NavigationStarting+=(o,a)=>a.Cancel=a.Uri!=url;
@@ -117,13 +118,23 @@ partial class Vellune:Form {
     TestLog("navigating");
     web.Navigate(url);
    }catch(Exception ex){
+    LogStartup(ex);
     string hint="Check Microsoft Edge WebView2 Runtime.";
     var com=ex as COMException;
     if(com!=null&&com.HResult==unchecked((int)0x800700AA))hint="The WebView2 profile is still in use. Close any other Vellune or Sonora window and try again.";
-    MessageBox.Show("Could not start Vellune. "+hint+"\n"+ex.Message);
+    MessageBox.Show("Could not start Vellune while "+startupStage+". "+hint+"\n"+ex.Message);
     Close();
    }
   };
+ }
+ WebView2 NewHome(){
+  var v=new WebView2{Dock=DockStyle.Fill,DefaultBackgroundColor=BackColor};
+  Controls.Add(v);Controls.SetChildIndex(v,0);
+  return v;
+ }
+ void ReplaceHome(){
+  try{Controls.Remove(home);home.Dispose();}catch{}
+  home=NewHome();
  }
  async Task<CoreWebView2Environment> TryCreateWebEnvironment(string folder,int attempts){
   Exception lastBusy=null;
@@ -137,21 +148,37 @@ partial class Vellune:Form {
   }
   throw lastBusy;
  }
- async Task<CoreWebView2Environment> CreateWebEnvironment(){
-  try{return await TryCreateWebEnvironment(Path.Combine(root,"Web"),5);}
-  catch(COMException ex){
-   if(ex.HResult!=unchecked((int)0x800700AA))throw;
-   TestLog("main webview profile busy");
+ async Task StartWebView(){
+  string[] profiles={
+   Path.Combine(root,"Web"),
+   Path.Combine(root,"WebFallback"),
+   Path.Combine(root,"WebTemporary-"+Guid.NewGuid().ToString("N"))
+  };
+  Exception lastBusy=null;
+  for(int p=0;p<profiles.Length;p++){
+   if(p>0)webProfileFallback=true;
+   string label=Path.GetFileName(profiles[p]);
+   startupStage="creating the WebView2 environment ("+label+")";
+   try{env=await TryCreateWebEnvironment(profiles[p],p==0?5:p==1?3:1);}
+   catch(COMException ex){
+    if(ex.HResult!=unchecked((int)0x800700AA))throw;
+    lastBusy=ex;
+    LogStartupText("WebView2 environment creation stayed busy for "+label+".");
+    continue;
+   }
+   startupStage="creating the WebView2 controller ("+label+")";
+   try{
+    await home.EnsureCoreWebView2Async(env);
+    TestLog("using webview profile "+label);
+    return;
+   }catch(COMException ex){
+    if(ex.HResult!=unchecked((int)0x800700AA))throw;
+    lastBusy=ex;
+    LogStartupText("WebView2 controller creation stayed busy for "+label+".");
+    ReplaceHome();
+   }
   }
-  webProfileFallback=true;
-  try{return await TryCreateWebEnvironment(Path.Combine(root,"WebFallback"),3);}
-  catch(COMException ex){
-   if(ex.HResult!=unchecked((int)0x800700AA))throw;
-   TestLog("fallback webview profile busy");
-  }
-  string temporary=Path.Combine(root,"WebTemporary-"+Guid.NewGuid().ToString("N"));
-  TestLog("using temporary webview profile "+temporary);
-  return await CoreWebView2Environment.CreateAsync(null,temporary);
+  throw lastBusy??new COMException("WebView2 remained busy after all profile attempts.",unchecked((int)0x800700AA));
  }
  void TestLog(string text){
   if(!testing)return;

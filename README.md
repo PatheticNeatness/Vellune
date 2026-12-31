@@ -2,7 +2,7 @@
 
 ![Vellune icon](src/icon.png)
 
-Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.4.2 includes native FairPlay lossless and Hi-Res lossless playback and offline downloads.
+Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.4.3 includes native FairPlay lossless and Hi-Res lossless playback and offline downloads.
 
 ## High-fidelity Apple Music
 
@@ -18,11 +18,13 @@ Downloads are decrypted ALAC `.m4a` files under `%LOCALAPPDATA%\SonoraWindows\do
 
 ## Download
 
-[Download Vellune 0.4.2 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.4.2-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
+[Download Vellune 0.4.3 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.4.3-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
 
 ## Startup and WebView2
 
 Vellune is single-instance. Launching it while it is already open activates the existing window instead of starting a second process. WebView2 requires exclusive use of its user-data folder; if the normal `Web` folder is still held by the older Sonora app, an old Vellune build, or a lingering WebView2 process, Vellune retries the profile and then starts with `WebFallback` or a temporary `WebTemporary-*` profile. If that happens, MusicKit may need to be reconnected. Your local library, downloads, native FairPlay session, and the main Web profile are not deleted.
+
+Startup failures are recorded in `%LOCALAPPDATA%\SonoraWindows\crash.log`, including which WebView2 stage and profile failed.
 
 ## Windows SmartScreen and Defender
 
@@ -36,6 +38,8 @@ Remove-Item Env:VELLUNE_SIGN_THUMBPRINT
 ```
 
 `build.ps1` calls `src\sign.ps1` automatically when a signing certificate is configured. See [Releasing Vellune](RELEASING.md) for PFX signing, timestamp options, verification, and release steps. Never commit a PFX file or its password.
+
+The repository also includes a tag-triggered signed-release workflow in `.github/workflows/release.yml`. It builds, signs, verifies, packages, and publishes only when the repository secrets `WINDOWS_CODESIGN_PFX_BASE64` and `WINDOWS_CODESIGN_PFX_PASSWORD` are configured. Without those secrets it fails rather than publishing an unsigned release.
 
 If you trust an unsigned local build and want to test it, choose **More info → Run anyway** in the SmartScreen prompt. For a downloaded archive with Mark-of-the-Web, **Properties → Unblock** on the ZIP before extraction may also avoid an Explorer-launch warning. This is only a workaround; do not disable Defender or add broad folder exclusions. If Defender names a specific detection, submit the file, hash, and detection name to [Microsoft Security Intelligence](https://www.microsoft.com/en-us/wdsi/filesubmission) as a possible false positive.
 
