@@ -193,7 +193,7 @@ host.addEventListener('message',e=>{
  if(m.kind=='note')return note(m.text)
  if(m.kind=='busy'||m.kind=='idle'){scanning=m.kind=='busy';$('importer').disabled=scanning;$('importer').innerHTML=icon('plus')+(scanning?'Importing…':'Add music');return}
  if(m.rows)m.rows.forEach(t=>db.set(t.id,t))
- if(m.kind=='init'){configured=m.configured;Object.assign(S,JSON.parse(m.state));S.idx=S.queue.slice(0,S.idx+1).filter(id=>db.has(id)).length-1;S.queue=S.queue.filter(id=>db.has(id));a.volume=S.vol/100;if(S.idx>=0)load(S.idx,false);if(!S.queue.length&&!db.size)page='apple'}
+ if(m.kind=='init'){configured=m.configured;Object.assign(S,JSON.parse(m.state));S.idx=S.queue.slice(0,S.idx+1).filter(id=>db.has(id)).length-1;S.queue=S.queue.filter(id=>db.has(id));a.volume=S.vol/100;if(S.idx>=0)load(S.idx,false);if(!S.queue.length&&!db.size)page='apple';if(m.webFallback)note('The main web profile is busy. Vellune is using a fallback profile; reconnect Apple Music if needed.',7000)}
  if(m.kind=='added'){note(m.rows.length+' tracks scanned');go('songs');if(m.testing)send('test:start')}
  if(m.kind=='remove'){
  let id=m.id;db.delete(id);S.history=S.history.filter(x=>x!=id);S.fav=S.fav.filter(x=>x!=id);S.lists.forEach(l=>l.ids=l.ids.filter(x=>x!=id))

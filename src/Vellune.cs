@@ -5,7 +5,10 @@ using System.Linq;
 using System.Drawing;
 using System.Windows.Forms;
 using System.Threading.Tasks;
+using System.Threading;
 using System.Web.Script.Serialization;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System.Runtime.InteropServices;
@@ -20,14 +23,47 @@ class Track {
 partial class Vellune:Form {
  [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int k,ref int v,int len);
  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+ [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h,int cmd);
+ [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
  [STAThread] static void Main(){
+  Mutex instance=null;bool ownInstance=false,mutexReady=false;
   try{
+   try{
+    instance=new Mutex(false,InstanceMutexName());
+    mutexReady=true;
+    try{ownInstance=instance.WaitOne(0);}catch(AbandonedMutexException){ownInstance=true;}
+   }catch(Exception ex){LogStartup(ex);}
+   if(mutexReady&&!ownInstance){ActivateExistingInstance();return;}
    SetProcessDPIAware(); Application.EnableVisualStyles();
    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
    Application.ThreadException+=(s,e)=>LogStartup(e.Exception);
    AppDomain.CurrentDomain.UnhandledException+=(s,e)=>LogStartup(e.ExceptionObject as Exception);
    Application.Run(new Vellune());
   }catch(Exception ex){LogStartup(ex);MessageBox.Show("Vellune could not start.\n"+ex.Message);}
+  finally{
+   if(mutexReady){
+    if(ownInstance){try{instance.ReleaseMutex();}catch{}}
+    try{instance.Dispose();}catch{}
+   }
+  }
+ }
+ static string InstanceMutexName(){
+  string material=(testingFlag()?"selftest|":"release|")+Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)+"|"+(Environment.UserName??"");
+  using(var sha=SHA256.Create()){
+   byte[] hash=sha.ComputeHash(Encoding.UTF8.GetBytes(material));
+   return "Local\\Vellune."+BitConverter.ToString(hash).Replace("-","").Substring(0,24);
+  }
+ }
+ static bool testingFlag(){return Environment.GetEnvironmentVariable("VELLUNE_SELFTEST")=="1";}
+ static void ActivateExistingInstance(){
+  try{
+   foreach(var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Application.ExecutablePath))){
+    try{
+     IntPtr h=p.MainWindowHandle;
+     if(h!=IntPtr.Zero){ShowWindowAsync(h,9);SetForegroundWindow(h);break;}
+    }finally{p.Dispose();}
+   }
+  }catch{}
  }
  static void LogStartup(Exception ex){
   if(ex==null)return;
@@ -44,6 +80,7 @@ partial class Vellune:Form {
  Dictionary<string,Track> tracks=new Dictionary<string,Track>();
  bool busy,testing=Environment.GetEnvironmentVariable("VELLUNE_SELFTEST")=="1";
  CoreWebView2Environment env;
+ bool webProfileFallback;
  const string url="https://desktop.sonora.invalid/";
  Vellune(){
   if(testing)root=Path.Combine(Application.StartupPath,Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"?"empty":"test");
@@ -63,7 +100,7 @@ partial class Vellune:Form {
    int dark=1;DwmSetWindowAttribute(Handle,20,ref dark,4);
    TestLog("window shown");
    try{
-    env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(root,"Web"));
+    env=await CreateWebEnvironment();
     TestLog("webview environment created");
     await home.EnsureCoreWebView2Async(env);
     TestLog("webview control ready");
@@ -79,8 +116,42 @@ partial class Vellune:Form {
     }
     TestLog("navigating");
     web.Navigate(url);
-   }catch(Exception ex){MessageBox.Show("Could not start Vellune. Check Microsoft Edge WebView2 Runtime.\n"+ex.Message);Close();}
+   }catch(Exception ex){
+    string hint="Check Microsoft Edge WebView2 Runtime.";
+    var com=ex as COMException;
+    if(com!=null&&com.HResult==unchecked((int)0x800700AA))hint="The WebView2 profile is still in use. Close any other Vellune or Sonora window and try again.";
+    MessageBox.Show("Could not start Vellune. "+hint+"\n"+ex.Message);
+    Close();
+   }
   };
+ }
+ async Task<CoreWebView2Environment> TryCreateWebEnvironment(string folder,int attempts){
+  Exception lastBusy=null;
+  for(int attempt=0;attempt<attempts;attempt++){
+   try{return await CoreWebView2Environment.CreateAsync(null,folder);}
+   catch(COMException ex){
+    if(ex.HResult!=unchecked((int)0x800700AA))throw;
+    lastBusy=ex;
+   }
+   if(attempt+1<attempts)await Task.Delay(400);
+  }
+  throw lastBusy;
+ }
+ async Task<CoreWebView2Environment> CreateWebEnvironment(){
+  try{return await TryCreateWebEnvironment(Path.Combine(root,"Web"),5);}
+  catch(COMException ex){
+   if(ex.HResult!=unchecked((int)0x800700AA))throw;
+   TestLog("main webview profile busy");
+  }
+  webProfileFallback=true;
+  try{return await TryCreateWebEnvironment(Path.Combine(root,"WebFallback"),3);}
+  catch(COMException ex){
+   if(ex.HResult!=unchecked((int)0x800700AA))throw;
+   TestLog("fallback webview profile busy");
+  }
+  string temporary=Path.Combine(root,"WebTemporary-"+Guid.NewGuid().ToString("N"));
+  TestLog("using temporary webview profile "+temporary);
+  return await CoreWebView2Environment.CreateAsync(null,temporary);
  }
  void TestLog(string text){
   if(!testing)return;
@@ -137,7 +208,7 @@ partial class Vellune:Form {
     var raw=await Task.Run(()=>LoadData("library","[]"));
     var rows=await Task.Run(()=>new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.Deserialize<Track[]>(raw));
     foreach(var t in rows)tracks[t.id]=t;
-    Send(new {kind="init",state=LoadData("state","{}"),rows,configured=File.Exists(TokenPath)});
+    Send(new {kind="init",state=LoadData("state","{}"),rows,configured=File.Exists(TokenPath),webFallback=webProfileFallback});
     RefreshNativeStatusLater();
     if(testing&&Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"){
      await Task.Delay(850);

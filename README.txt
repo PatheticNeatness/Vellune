@@ -1,10 +1,20 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.4.1    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.4.2    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and the DLLs next to it. This build uses .NET Framework
 4.8 and Microsoft Edge WebView2 Runtime. If the WebView2 runtime is missing,
 install it from Microsoft:
 https://developer.microsoft.com/microsoft-edge/webview2/
+
+STARTUP AND WEBVIEW2 PROFILE
+Vellune allows one running instance per Windows user. Launching Vellune again
+activates the existing window instead of contending for the same WebView2
+profile. If the main Web profile is still in use by the older Sonora app, an
+old Vellune build or a lingering WebView2 process, Vellune retries it briefly
+and then uses WebFallback or a temporary WebTemporary-* profile so the app can
+start. If you see the "fallback profile" notice, reconnect Apple Music/MusicKit
+if needed. The main Web profile, local library, downloads and native FairPlay
+session are preserved. Close the older app to return to the normal profile.
 
 APPLE MUSIC SETUP
 Open Apple Music > Connect Apple Music. This library step requires a developer
