@@ -16,6 +16,7 @@ try {
     $env:GOWORK = $work
     Push-Location $helperSource
     try {
+        Remove-Item -LiteralPath $output -Force -ErrorAction SilentlyContinue
         & $go build -trimpath -ldflags '-s -w' -o $output ./cmd/vellune-helper
         if ($LASTEXITCODE) { throw "Native helper compilation failed (exit $LASTEXITCODE). Go 1.27.5 or newer is required." }
     } finally {

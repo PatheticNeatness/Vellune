@@ -10,7 +10,7 @@ login.onclick=async()=>{try{authorized(await kit.authorize())}catch{msg.textCont
 document.addEventListener('musickitloaded',()=>post('sdk',{info:JSON.stringify([MusicKit.PlaybackBitrate,MusicKit.PlaybackStates,MusicKit.Events.playbackStateDidChange])}))
 async function configure(token){
  try{
- await MusicKit.configure({developerToken:token,app:{name:'Vellune',build:'0.4.0'}})
+ await MusicKit.configure({developerToken:token,app:{name:'Vellune',build:'0.4.1'}})
  kit=MusicKit.getInstance()
  if(MusicKit.PlaybackBitrate?.HIGH)kit.bitrate=MusicKit.PlaybackBitrate.HIGH
  kit.addEventListener(MusicKit.Events.playbackStateDidChange,()=>{

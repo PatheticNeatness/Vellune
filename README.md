@@ -2,7 +2,7 @@
 
 ![Vellune icon](src/icon.png)
 
-Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.4 adds native FairPlay lossless and Hi-Res lossless playback and offline downloads.
+Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.4.1 adds native FairPlay lossless and Hi-Res lossless playback and offline downloads.
 
 ## High-fidelity Apple Music
 
@@ -18,7 +18,22 @@ Downloads are decrypted ALAC `.m4a` files under `%LOCALAPPDATA%\SonoraWindows\do
 
 ## Download
 
-[Download Vellune 0.4 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.4-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
+[Download Vellune 0.4.1 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.4.1-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
+
+## Windows SmartScreen and Defender
+
+Unsigned Windows executables can trigger **Windows protected your PC** / **Unknown publisher** or Microsoft Defender SmartScreen. This is a reputation warning, not proof of malware. Both `Vellune.exe` and `VelluneHelper.exe` must be Authenticode-signed with a publicly trusted code-signing certificate and timestamp for a release-grade fix. A brand-new certificate may still need time to build SmartScreen reputation; EV code-signing certificates generally give the best first-run experience.
+
+```powershell
+$env:VELLUNE_SIGN_THUMBPRINT = '<certificate thumbprint>'
+.\src\build-helper.ps1
+.\src\build.ps1
+Remove-Item Env:VELLUNE_SIGN_THUMBPRINT
+```
+
+`build.ps1` calls `src\sign.ps1` automatically when a signing certificate is configured. See [Releasing Vellune](RELEASING.md) for PFX signing, timestamp options, verification, and release steps. Never commit a PFX file or its password.
+
+If you trust an unsigned local build and want to test it, choose **More info → Run anyway** in the SmartScreen prompt. For a downloaded archive with Mark-of-the-Web, **Properties → Unblock** on the ZIP before extraction may also avoid an Explorer-launch warning. This is only a workaround; do not disable Defender or add broad folder exclusions. If Defender names a specific detection, submit the file, hash, and detection name to [Microsoft Security Intelligence](https://www.microsoft.com/en-us/wdsi/filesubmission) as a possible false positive.
 
 ## Build from source
 
@@ -31,7 +46,7 @@ From this directory in Windows PowerShell, with .NET Framework 4.8 and Edge WebV
 .\Vellune.exe
 ```
 
-`build-helper.ps1` builds `VelluneHelper.exe` from the bundled helper source. Set `VELLUNE_GO` to a Go executable path if `go` is not on `PATH`. The release ZIP includes the compiled helper. If PowerShell script execution is disabled, run the same scripts with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <script>`.
+`build-helper.ps1` builds `VelluneHelper.exe` from the bundled helper source. Set `VELLUNE_GO` to a Go executable path if `go` is not on `PATH`. The release ZIP includes the compiled helper. If PowerShell script execution is disabled, run the same scripts with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <script>`. Signing is opt-in until a trusted certificate is configured; see [Releasing Vellune](RELEASING.md).
 
 The restore script verifies packages by SHA-256. See [setup, limitations and licenses](README.txt) and [third-party notices](THIRD-PARTY-NOTICES.md). Vellune reuses the Sonora Windows profile, so close the older app before starting Vellune.
 

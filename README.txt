@@ -1,7 +1,7 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.4    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.4.1    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
-VelluneHelper.exe and the DLLs next to it. This unsigned build uses .NET Framework
+VelluneHelper.exe and the DLLs next to it. This build uses .NET Framework
 4.8 and Microsoft Edge WebView2 Runtime. If the WebView2 runtime is missing,
 install it from Microsoft:
 https://developer.microsoft.com/microsoft-edge/webview2/
@@ -95,6 +95,35 @@ Settings, file references, artwork and web profile are under
 one instance at a time. Downloaded audio is under downloads and the native Apple
 profile is under native. Native session tokens are sensitive.
 
+WINDOWS SMARTSCREEN / DEFENDER
+Both executables are unsigned unless a code-signing step was run. New unsigned
+executables can trigger Windows SmartScreen's "Windows protected your PC" or
+"Unknown publisher" warning. This is a reputation warning, not proof of malware.
+If you trust the source, choose More info > Run anyway. For a downloaded ZIP
+with Mark-of-the-Web, Properties > Unblock on the ZIP before extraction may also
+avoid an Explorer-launch warning. Do not disable Defender or add broad folder
+exclusions to hide the warning.
+
+The durable fix is to sign Vellune.exe and VelluneHelper.exe with a publicly
+trusted Authenticode code-signing certificate and timestamp both signatures.
+Builds can use a certificate in Cert:\CurrentUser\My by setting
+VELLUNE_SIGN_THUMBPRINT, or a PFX with VELLUNE_SIGN_PFX (the password comes from
+VELLUNE_SIGN_PFX_PASSWORD or a prompt). build.ps1 calls src\sign.ps1
+automatically when one of those variables is set. A separate signing run is:
+
+    .\src\sign.ps1 -Thumbprint <certificate-thumbprint>
+
+The script checks that both files have a signer and timestamp and that the
+signature validates as Valid. See RELEASING.md for details and verification
+commands. Never commit a PFX or its password. A new certificate can still need
+time to earn SmartScreen reputation; EV code-signing certificates generally
+provide the best first-run experience.
+
+If Defender names a specific malware detection rather than showing the
+SmartScreen dialog, save the detection name and file SHA-256 and submit the file
+to Microsoft Security Intelligence as a possible false positive:
+https://www.microsoft.com/en-us/wdsi/filesubmission
+
 BUILD
 The src directory contains the desktop source and icons. From Windows PowerShell
 run:
@@ -103,6 +132,13 @@ run:
     .\src\build-helper.ps1
     .\src\build.ps1
     .\Vellune.exe
+
+Release/signing workflow:
+
+    .\src\restore.ps1
+    .\src\build-helper.ps1
+    .\src\build.ps1
+    .\src\sign.ps1 -PfxPath C:\secure\vellune-codesign.pfx
 
 The app build uses the installed .NET Framework compiler and adjacent
 redistributables. build-helper.ps1 needs Go 1.27.5 or newer (or set VELLUNE_GO to
@@ -140,6 +176,11 @@ https://www.nuget.org/packages/TagLibSharp/2.3.0
 No audio files, account information or test profiles are distributed.
 
 VERIFICATION
+The Authenticode pipeline was exercised with a temporary PFX and timestamp; the
+temporary certificate chain was self-signed, so it was not expected to validate
+as publicly trusted. A fully trusted signed build requires your code-signing
+certificate.
+
 The helper's local path was exercised with generated ALAC files, including a
 24-bit / 192 kHz file, through shared and exclusive WASAPI. The exclusive path
 reported 192 kHz, 24-bit s32le output and bit-perfect status on the test machine.
