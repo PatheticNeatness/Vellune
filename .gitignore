@@ -1,0 +1,6 @@
+.packages/
+*.dll
+*.exe
+empty/
+test/
+*.bin

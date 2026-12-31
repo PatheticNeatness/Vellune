@@ -1,0 +1,55 @@
+﻿<!doctype html><meta charset=utf-8><title>Vellune · MusicKit</title>
+<style>body{display:grid;place-items:center;height:90vh;background:#151419;color:white;text-align:center;font:16px Segoe UI}p{color:#c6bec9;max-width:460px}button{background:#ff8978;color:#25151c;border:0;border-radius:32px;padding:14px 28px;font:bold 15px Segoe UI;cursor:pointer}</style>
+<div><h1>Apple Music</h1><p id=msg>Loading Apple MusicKit…</p><button hidden id=login>Sign in with Apple</button></div>
+<script>
+const host=chrome.webview,post=(kind,extra={})=>host.postMessage({kind,...extra})
+let kit,serial='',ready=false,started=false,chain=Promise.resolve()
+const msg=document.getElementById('msg'),login=document.getElementById('login')
+const authorized=token=>{post('authorized',{token});msg.textContent='Connected';login.hidden=true}
+login.onclick=async()=>{try{authorized(await kit.authorize())}catch{msg.textContent='Sign-in was canceled or unavailable. Check your Apple Music subscription and try again.'}}
+document.addEventListener('musickitloaded',()=>post('sdk',{info:JSON.stringify([MusicKit.PlaybackBitrate,MusicKit.PlaybackStates,MusicKit.Events.playbackStateDidChange])}))
+async function configure(token){
+ try{
+ await MusicKit.configure({developerToken:token,app:{name:'Vellune',build:'0.3.0'}})
+ kit=MusicKit.getInstance()
+ if(MusicKit.PlaybackBitrate?.HIGH)kit.bitrate=MusicKit.PlaybackBitrate.HIGH
+ kit.addEventListener(MusicKit.Events.playbackStateDidChange,()=>{
+ if(!ready)return
+ if(kit.isPlaying||kit.playbackState===MusicKit.PlaybackStates.playing)started=true
+ if(started&&[MusicKit.PlaybackStates.ended,MusicKit.PlaybackStates.completed].includes(kit.playbackState)){
+ ready=false;post('ended',{serial})
+ }else statusUpdate()
+ })
+ if(kit.isAuthorized&&kit.musicUserToken)authorized(kit.musicUserToken)
+ else{msg.textContent='Allow Vellune to read your library and play music using Apple MusicKit.';login.hidden=false}
+ }catch{msg.textContent='MusicKit setup failed. Return to Vellune and check your developer token and its allowed origins.'}
+}
+function statusUpdate(){
+ if(ready)post('status',{serial,playing:kit.playbackState===MusicKit.PlaybackStates.playing||!!kit.isPlaying,position:kit.currentPlaybackTime||0,duration:kit.currentPlaybackDuration||0})
+}
+setInterval(statusUpdate,500)
+host.addEventListener('message',({data:m})=>{
+ if(m.cmd=='configure')return configure(m.token)
+ if(!kit)return
+ if(m.cmd=='play'||m.cmd=='stop'||m.cmd=='logout'){ready=false;serial=m.serial;started=false}
+ chain=chain.then(async()=>{
+ switch(m.cmd){
+ case 'play':
+ if(m.serial!=serial)return
+ kit.volume=+m.volume
+ await kit.setQueue({song:m.song})
+ if(m.serial!=serial)return
+ ready=true
+ await kit.play();break
+ case 'resume':await kit.play();break
+ case 'stop':await kit.stop();break
+ case 'pause':await kit.pause();break
+ case 'volume':kit.volume=+m.volume;break
+ case 'seek':await kit.seekToTime(+m.seconds);break
+ case 'logout':try{await kit.stop()}finally{await kit.unauthorize();post('signedOut')}
+ }
+ }).catch(()=>post('kitError',{text:'MusicKit could not complete playback. Check your subscription, track availability and protected media support.'}))
+})
+</script>
+<script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" crossorigin="anonymous" onerror="msg.textContent='Unable to load MusicKit. Check your internet connection.'"></script>
+
