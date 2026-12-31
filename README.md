@@ -2,7 +2,7 @@
 
 ![Vellune icon](src/icon.png)
 
-Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.4.3 includes native FairPlay lossless and Hi-Res lossless playback and offline downloads.
+Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.4.4 includes native FairPlay lossless and Hi-Res lossless playback and offline downloads.
 
 ## High-fidelity Apple Music
 
@@ -18,13 +18,15 @@ Downloads are decrypted ALAC `.m4a` files under `%LOCALAPPDATA%\SonoraWindows\do
 
 ## Download
 
-[Download Vellune 0.4.3 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.4.3-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
+[Download Vellune 0.4.4 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.4.4-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
 
 ## Startup and WebView2
 
-Vellune is single-instance. Launching it while it is already open activates the existing window instead of starting a second process. WebView2 requires exclusive use of its user-data folder; if the normal `Web` folder is still held by the older Sonora app, an old Vellune build, or a lingering WebView2 process, Vellune retries the profile and then starts with `WebFallback` or a temporary `WebTemporary-*` profile. If that happens, MusicKit may need to be reconnected. Your local library, downloads, native FairPlay session, and the main Web profile are not deleted.
+Vellune is single-instance. Launching it while it is already open activates the existing window instead of starting a second process. WebView2 requires exclusive use of its user-data folder; if the normal `Web` folder is still held by the older Sonora app, an old Vellune build, or a lingering WebView2 process, Vellune retries the profile and then starts with `WebFallback` or a temporary `WebTemporary-*` profile. If WebView2 controller creation still reports the profile as busy, Vellune hands off to a clean child process using a fresh `WebRecovery-*` profile. If that happens, MusicKit may need to be reconnected. Your local library, downloads, native FairPlay session, and the main Web profile are not deleted.
 
 Startup failures are recorded in `%LOCALAPPDATA%\SonoraWindows\crash.log`, including which WebView2 stage and profile failed.
+
+If the controller still fails after a clean-process retry, repair or reinstall Microsoft Edge WebView2 Runtime and check that log. The log includes the installed runtime version.
 
 ## Windows SmartScreen and Defender
 

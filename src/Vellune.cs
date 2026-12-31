@@ -25,15 +25,16 @@ partial class Vellune:Form {
  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
  [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h,int cmd);
  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+ static Mutex appMutex;
+ static bool appMutexOwned,appMutexReady;
  [STAThread] static void Main(){
-  Mutex instance=null;bool ownInstance=false,mutexReady=false;
   try{
    try{
-    instance=new Mutex(false,InstanceMutexName());
-    mutexReady=true;
-    try{ownInstance=instance.WaitOne(0);}catch(AbandonedMutexException){ownInstance=true;}
+    appMutex=new Mutex(false,InstanceMutexName());
+    appMutexReady=true;
+    try{appMutexOwned=appMutex.WaitOne(0);}catch(AbandonedMutexException){appMutexOwned=true;}
    }catch(Exception ex){LogStartup(ex);}
-   if(mutexReady&&!ownInstance){ActivateExistingInstance();return;}
+   if(appMutexReady&&!appMutexOwned){ActivateExistingInstance();return;}
    SetProcessDPIAware(); Application.EnableVisualStyles();
    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
    Application.ThreadException+=(s,e)=>LogStartup(e.Exception);
@@ -41,11 +42,18 @@ partial class Vellune:Form {
    Application.Run(new Vellune());
   }catch(Exception ex){LogStartup(ex);MessageBox.Show("Vellune could not start.\n"+ex.Message);}
   finally{
-   if(mutexReady){
-    if(ownInstance){try{instance.ReleaseMutex();}catch{}}
-    try{instance.Dispose();}catch{}
+   if(appMutexReady){
+    if(appMutexOwned){try{appMutex.ReleaseMutex();}catch{}}
+    try{appMutex.Dispose();}catch{}
+    appMutex=null;appMutexReady=false;appMutexOwned=false;
    }
   }
+ }
+ static bool ReleaseAppMutexForHandoff(){
+  if(appMutexReady&&appMutexOwned){
+   try{appMutex.ReleaseMutex();appMutexOwned=false;return true;}catch{return false;}
+  }
+  return true;
  }
  static string InstanceMutexName(){
   string material=(testingFlag()?"selftest|":"release|")+Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)+"|"+(Environment.UserName??"");
@@ -85,9 +93,13 @@ partial class Vellune:Form {
  CoreWebView2Environment env;
  bool webProfileFallback;
  string startupStage="starting";
+ string recoveryProfile;
+ int recoveryDepth;
  const string url="https://desktop.sonora.invalid/";
  Vellune(){
   if(testing)root=Path.Combine(Application.StartupPath,Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"?"empty":"test");
+  recoveryProfile=Environment.GetEnvironmentVariable("VELLUNE_WEB_RECOVERY_PROFILE")??"";
+  int.TryParse(Environment.GetEnvironmentVariable("VELLUNE_WEB_RECOVERY_DEPTH")??"0",out recoveryDepth);
   Directory.CreateDirectory(root);
   Text="Vellune"; Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=Color.FromArgb(19,18,24); MinimumSize=new Size(880,620); Size=new Size(1240,810);
@@ -119,10 +131,14 @@ partial class Vellune:Form {
     web.Navigate(url);
    }catch(Exception ex){
     LogStartup(ex);
+    try{LogStartupText("WebView2 runtime "+CoreWebView2Environment.GetAvailableBrowserVersionString());}catch{}
     string hint="Check Microsoft Edge WebView2 Runtime.";
     var com=ex as COMException;
-    if(com!=null&&com.HResult==unchecked((int)0x800700AA))hint="The WebView2 profile is still in use. Close any other Vellune or Sonora window and try again.";
-    MessageBox.Show("Could not start Vellune while "+startupStage+". "+hint+"\n"+ex.Message);
+    if(com!=null&&com.HResult==unchecked((int)0x800700AA)){
+     if(TryRelaunchCleanProcess()){Close();return;}
+     hint="WebView2 could not start a controller even with fresh profiles. Repair or reinstall Microsoft Edge WebView2 Runtime and check %LOCALAPPDATA%\\SonoraWindows\\crash.log.";
+    }
+    MessageBox.Show("Could not start Vellune while "+startupStage+". "+hint+"\n"+ex.Message+"\n\nDetails: %LOCALAPPDATA%\\SonoraWindows\\crash.log");
     Close();
    }
   };
@@ -149,17 +165,23 @@ partial class Vellune:Form {
   throw lastBusy;
  }
  async Task StartWebView(){
-  string[] profiles={
-   Path.Combine(root,"Web"),
-   Path.Combine(root,"WebFallback"),
-   Path.Combine(root,"WebTemporary-"+Guid.NewGuid().ToString("N"))
-  };
+  string[] profiles;
+  if(recoveryProfile.Length>0){
+   profiles=new[]{recoveryProfile};
+   webProfileFallback=true;
+  }else{
+   profiles=new[]{
+    Path.Combine(root,"Web"),
+    Path.Combine(root,"WebFallback"),
+    Path.Combine(root,"WebTemporary-"+Guid.NewGuid().ToString("N"))
+   };
+  }
   Exception lastBusy=null;
   for(int p=0;p<profiles.Length;p++){
    if(p>0)webProfileFallback=true;
    string label=Path.GetFileName(profiles[p]);
    startupStage="creating the WebView2 environment ("+label+")";
-   try{env=await TryCreateWebEnvironment(profiles[p],p==0?5:p==1?3:1);}
+   try{env=await TryCreateWebEnvironment(profiles[p],recoveryProfile.Length>0?1:(p==0?5:p==1?3:1));}
    catch(COMException ex){
     if(ex.HResult!=unchecked((int)0x800700AA))throw;
     lastBusy=ex;
@@ -170,6 +192,7 @@ partial class Vellune:Form {
    try{
     await home.EnsureCoreWebView2Async(env);
     TestLog("using webview profile "+label);
+    if(recoveryProfile.Length>0)LogStartupText("Recovered WebView2 controller start with profile "+label);
     return;
    }catch(COMException ex){
     if(ex.HResult!=unchecked((int)0x800700AA))throw;
@@ -179,6 +202,19 @@ partial class Vellune:Form {
    }
   }
   throw lastBusy??new COMException("WebView2 remained busy after all profile attempts.",unchecked((int)0x800700AA));
+ }
+ bool TryRelaunchCleanProcess(){
+  if(recoveryDepth>=2)return false;
+  try{
+   string profile=Path.Combine(root,"WebRecovery-"+Guid.NewGuid().ToString("N"));
+   var psi=new ProcessStartInfo{FileName=Application.ExecutablePath,WorkingDirectory=Application.StartupPath,UseShellExecute=false};
+   psi.EnvironmentVariables["VELLUNE_WEB_RECOVERY_PROFILE"]=profile;
+   psi.EnvironmentVariables["VELLUNE_WEB_RECOVERY_DEPTH"]=(recoveryDepth+1).ToString();
+   if(!ReleaseAppMutexForHandoff())return false;
+   Process.Start(psi);
+   LogStartupText("Restarted Vellune in a clean process with WebView2 profile "+profile);
+   return true;
+  }catch(Exception ex){LogStartup(ex);return false;}
  }
  void TestLog(string text){
   if(!testing)return;
