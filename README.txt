@@ -1,4 +1,4 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.4.5    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.4.6    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and the DLLs next to it. This build uses .NET Framework
@@ -19,7 +19,13 @@ the same locked profile. If you see the "fallback profile" notice, reconnect
 Apple Music/MusicKit if needed. The main Web profile, local library, downloads
 and native FairPlay session are preserved. Close the older app to return to the
 normal profile.
-Startup failures are recorded in %LOCALAPPDATA%\SonoraWindows\crash.log.
+Vellune normally stores its library, settings, WebView2 profile and native Apple
+session under %LOCALAPPDATA%\SonoraWindows. If that folder is not writable (for
+example a portable or sandboxed launch), Vellune uses the VelluneData folder
+beside Vellune.exe; %TEMP%\VelluneData is the final fallback. You can set
+VELLUNE_DATA_DIR to force a specific data folder. Startup failures are recorded
+in crash.log inside the active data folder, and the error dialog shows its exact
+path.
 If startup still fails, close other Vellune or Sonora windows, then repair or
 reinstall Microsoft Edge WebView2 Runtime and check that log. It records the
 installed runtime version, any inherited WEBVIEW2_USER_DATA_FOLDER, and the
@@ -47,12 +53,11 @@ helper process and Apple over TLS; it is not saved. Verification codes are used
 for that sign-in only. The helper also needs a current native Apple session for
 playback and downloads. The MusicKit connection alone is not enough for ALAC.
 
-The native Apple session files live under
-%LOCALAPPDATA%\SonoraWindows\native. They are not encrypted at rest; they are
-protected by your Windows user profile, so keep this folder private. Sign out
-from Native FairPlay to remove them. Downloaded audio lives under
-%LOCALAPPDATA%\SonoraWindows\downloads. Disconnect removes MusicKit metadata and
-library rows, but keeps native downloads.
+The native Apple session files live under native\ in the active data folder
+(normally %LOCALAPPDATA%\SonoraWindows\native). They are not encrypted at rest;
+keep this folder private. Sign out from Native FairPlay to remove them.
+Downloaded audio lives under downloads\ in that active data folder. Disconnect
+removes MusicKit metadata and library rows, but keeps native downloads.
 
 APPLE PLAYBACK AND QUALITY
 Open Audio quality from the sidebar or the Apple Music page. Available choices:
@@ -109,10 +114,11 @@ The queue icon is by the volume control. Minimize to keep playing. Closing the
 window stops Vellune and its audio helpers.
 
 Space toggles playback. Ctrl + Left / Right skips tracks. Ctrl + K searches.
-Settings, file references, artwork and web profile are under
-%LOCALAPPDATA%\SonoraWindows. This legacy folder preserves Sonora settings. Use
-one instance at a time. Downloaded audio is under downloads and the native Apple
-profile is under native. Native session tokens are sensitive.
+Settings, file references, artwork and web profile are under the active data
+folder (normally %LOCALAPPDATA%\SonoraWindows). This legacy folder preserves
+Sonora settings. Use one instance at a time. Downloaded audio is under downloads
+and the native Apple profile is under native. Native session tokens are
+sensitive.
 
 WINDOWS SMARTSCREEN / DEFENDER
 Both executables are unsigned unless a code-signing step was run. New unsigned

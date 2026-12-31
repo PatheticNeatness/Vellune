@@ -6,3 +6,4 @@ test/
 *.bin
 Vellune-*-Windows-x64.zip
 Vellune-*-Windows-x64.zip.sha256
+VelluneData/

@@ -27,6 +27,7 @@ partial class Vellune:Form {
  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
  static Mutex appMutex;
  static bool appMutexOwned,appMutexReady;
+ static string activeLogPath;
  [STAThread] static void Main(){
   try{
    try{
@@ -73,10 +74,20 @@ partial class Vellune:Form {
  }
  static void LogStartupText(string text){
   try{
-   string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SonoraWindows");
-   Directory.CreateDirectory(dir);
-   File.AppendAllText(Path.Combine(dir,"crash.log"),DateTime.UtcNow.ToString("o")+" "+text+"\r\n\r\n");
+   string path=activeLogPath;
+   if(String.IsNullOrEmpty(path))path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SonoraWindows","crash.log");
+   Directory.CreateDirectory(Path.GetDirectoryName(path));
+   File.AppendAllText(path,DateTime.UtcNow.ToString("o")+" "+text+"\r\n\r\n");
   }catch{}
+ }
+ static bool CanWriteDirectory(string path){
+  try{
+   Directory.CreateDirectory(path);
+   string probe=Path.Combine(path,".write-test-"+Guid.NewGuid().ToString("N"));
+   using(var f=new FileStream(probe,FileMode.CreateNew,FileAccess.Write,FileShare.None)){f.WriteByte(0);}
+   File.Delete(probe);
+   return true;
+  }catch{return false;}
  }
  WebView2 home=new WebView2(),apple;
  Panel cloud=new Panel();
@@ -90,8 +101,23 @@ partial class Vellune:Form {
  bool loggedProfileOverride;
  const string url="https://desktop.sonora.invalid/";
  Vellune(){
-  if(testing)root=Path.Combine(Application.StartupPath,Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"?"empty":"test");
+  if(testing){
+   root=Path.Combine(Application.StartupPath,Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"?"empty":"test");
+  }else{
+   string preferred=Environment.GetEnvironmentVariable("VELLUNE_DATA_DIR");
+   if(String.IsNullOrEmpty(preferred))preferred=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SonoraWindows");
+   if(!CanWriteDirectory(preferred)){
+    string portable=Path.Combine(Application.StartupPath,"VelluneData");
+    if(CanWriteDirectory(portable))preferred=portable;
+    else{
+     string temporary=Path.Combine(Path.GetTempPath(),"VelluneData");
+     if(CanWriteDirectory(temporary))preferred=temporary;
+    }
+   }
+   root=preferred;
+  }
   Directory.CreateDirectory(root);
+  activeLogPath=Path.Combine(root,"crash.log");
   Text="Vellune"; Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=Color.FromArgb(19,18,24); MinimumSize=new Size(880,620); Size=new Size(1240,810);
   using(var g=CreateGraphics()){
@@ -124,7 +150,7 @@ partial class Vellune:Form {
     LogStartup(ex);
     try{LogStartupText("WebView2 runtime "+CoreWebView2Environment.GetAvailableBrowserVersionString());}catch{}
     string hint="Check Microsoft Edge WebView2 Runtime.";
-    string logPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SonoraWindows","crash.log");
+    string logPath=activeLogPath??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SonoraWindows","crash.log");
     var com=ex as COMException;
     if(com!=null&&com.HResult==unchecked((int)0x800700AA)){
      hint="WebView2 could not start a controller with a fresh profile. Close other Vellune or Sonora windows and check "+logPath+"; if it persists, repair or reinstall Microsoft Edge WebView2 Runtime.";

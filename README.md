@@ -2,7 +2,7 @@
 
 ![Vellune icon](src/icon.png)
 
-Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.4.5 includes native FairPlay lossless and Hi-Res lossless playback and offline downloads.
+Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.4.6 includes native FairPlay lossless and Hi-Res lossless playback and offline downloads.
 
 ## High-fidelity Apple Music
 
@@ -14,17 +14,17 @@ Vellune is the Windows x64 desktop music player. Local playback and Apple Music 
 
 An Apple Music subscription, available catalog renditions, and a compatible output device are still required. Apple can deliver a lower tier than requested; Vellune reports the delivered format instead of assuming the requested one. Shared WASAPI may resample audio to the Windows mix format — use bit-perfect with a named device for an exact digital path. Bit-perfect requires stereo lossless ALAC at 16 or 24 bits and an endpoint that accepts the source rate.
 
-Downloads are decrypted ALAC `.m4a` files under `%LOCALAPPDATA%\SonoraWindows\downloads`. The native Apple session lives under `%LOCALAPPDATA%\SonoraWindows\native`; keep that profile private. Downloaded tracks are for your own offline listening under Apple's terms, not DRM-free redistribution.
+Downloads are decrypted ALAC `.m4a` files under the active data folder's `downloads` directory (normally `%LOCALAPPDATA%\SonoraWindows`). The native Apple session lives under its `native` directory; keep that profile private. Downloaded tracks are for your own offline listening under Apple's terms, not DRM-free redistribution.
 
 ## Download
 
-[Download Vellune 0.4.5 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.4.5-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
+[Download Vellune 0.4.6 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.4.6-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
 
 ## Startup and WebView2
 
 Vellune is single-instance. Launching it while it is already open activates the existing window instead of starting a second process. WebView2 requires exclusive use of its user-data folder; if the normal `Web` folder is still held by the older Sonora app, an old Vellune build, or a lingering WebView2 process, Vellune retries the profile and then starts with `WebFallback` or a temporary `WebTemporary-*` profile. For each attempt Vellune forces the Windows process variable `WEBVIEW2_USER_DATA_FOLDER` to that exact profile, so an inherited environment override cannot make every fallback reuse one locked folder. If that happens, MusicKit may need to be reconnected. Your local library, downloads, native FairPlay session, and the main Web profile are not deleted.
 
-Startup failures are recorded in `%LOCALAPPDATA%\SonoraWindows\crash.log`, including which WebView2 stage and profile failed.
+Vellune normally stores data in `%LOCALAPPDATA%\SonoraWindows`. If that folder is not writable (for example, a portable or sandboxed launch), Vellune uses `VelluneData` beside `Vellune.exe`; `%TEMP%\VelluneData` is the final fallback. Set `VELLUNE_DATA_DIR` to choose an explicit location. The startup error dialog shows the active `crash.log` path, which includes the failing WebView2 stage, the profile, the runtime version, and any inherited `WEBVIEW2_USER_DATA_FOLDER`.
 
 If the controller still fails, close other Vellune or Sonora windows, then repair or reinstall Microsoft Edge WebView2 Runtime and check that log. The log includes the installed runtime version, any inherited `WEBVIEW2_USER_DATA_FOLDER`, and the effective profile.
 
