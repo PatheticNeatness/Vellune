@@ -2,15 +2,16 @@
 
 ![Vellune icon](src/icon.png)
 
-Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.4.6 includes native FairPlay lossless and Hi-Res lossless playback and offline downloads.
+Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.5.0 signs in to Apple Music on Apple's web player and includes native FairPlay lossless and Hi-Res lossless playback and offline downloads.
 
 ## High-fidelity Apple Music
 
-- **Native FairPlay sign-in** — a separate Apple ID + two-factor sign-in for Apple's native endpoints. MusicKit remains responsible for your library, playlists, and catalog search.
+- **Apple Music web sign-in** — open Apple's own `music.apple.com` login page inside Vellune and sign in with your Apple ID, including two-factor authentication. No Apple Developer account or developer token is needed. Vellune keeps the session's `media-user-token` together with the public developer JWT that the web player ships, using Windows DPAPI; your password stays on Apple's page.
+- **Library, playlists, and catalog search** — Vellune calls Apple's web-player API through the bundled helper with that web session. The helper discovers and refreshes the public web-player JWT. This is the same web-session approach used by Takt.
 - **Lossless and Hi-Res Lossless** — requests ALAC up to 24-bit / 192 kHz through the bundled `amcore-hiro-go` engine also used by Takt. The actual delivered format is shown in **Audio quality**.
 - **Shared or bit-perfect output** — choose the Windows default, or a named exclusive WASAPI endpoint. Bit-perfect playback runs at the source rate and depth with unity gain and no DSP; Vellune fixes the digital volume at 100% while it is active.
 - **Offline downloads** — right-click an Apple Music track and choose **Download Lossless** or **Download Hi-Res Lossless**. Completed downloads appear in **Downloads**, stay in your local library, and play offline through the native audio path.
-- **MusicKit fallback** — when native FairPlay is not signed in, Apple Music playback uses MusicKit at High quality (AAC 256 kbps). Lossless and Hi-Res choices require the native sign-in.
+- **Native FairPlay playback** — Apple Music playback and downloads use the native helper. Sign in to FairPlay separately with your Apple ID and two-factor authentication; if it is not signed in, Vellune prompts for that sign-in instead of falling back to another player.
 
 An Apple Music subscription, available catalog renditions, and a compatible output device are still required. Apple can deliver a lower tier than requested; Vellune reports the delivered format instead of assuming the requested one. Shared WASAPI may resample audio to the Windows mix format — use bit-perfect with a named device for an exact digital path. Bit-perfect requires stereo lossless ALAC at 16 or 24 bits and an endpoint that accepts the source rate.
 
@@ -18,11 +19,11 @@ Downloads are decrypted ALAC `.m4a` files under the active data folder's `downlo
 
 ## Download
 
-[Download Vellune 0.4.6 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.4.6-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
+[Download Vellune 0.5.0 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.5.0-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
 
 ## Startup and WebView2
 
-Vellune is single-instance. Launching it while it is already open activates the existing window instead of starting a second process. WebView2 requires exclusive use of its user-data folder; if the normal `Web` folder is still held by the older Sonora app, an old Vellune build, or a lingering WebView2 process, Vellune retries the profile and then starts with `WebFallback` or a temporary `WebTemporary-*` profile. For each attempt Vellune forces the Windows process variable `WEBVIEW2_USER_DATA_FOLDER` to that exact profile, so an inherited environment override cannot make every fallback reuse one locked folder. If that happens, MusicKit may need to be reconnected. Your local library, downloads, native FairPlay session, and the main Web profile are not deleted.
+Vellune is single-instance. Launching it while it is already open activates the existing window instead of starting a second process. WebView2 requires exclusive use of its user-data folder; if the normal `Web` folder is still held by the older Sonora app, an old Vellune build, or a lingering WebView2 process, Vellune retries the profile and then starts with `WebFallback` or a temporary `WebTemporary-*` profile. For each attempt Vellune forces the Windows process variable `WEBVIEW2_USER_DATA_FOLDER` to that exact profile, so an inherited environment override cannot make every fallback reuse one locked folder. If that happens, the Apple Music web login may need to be reconnected. Your local library, downloads, native FairPlay session, and the main Web profile are not deleted.
 
 Vellune normally stores data in `%LOCALAPPDATA%\SonoraWindows`. If that folder is not writable (for example, a portable or sandboxed launch), Vellune uses `VelluneData` beside `Vellune.exe`; `%TEMP%\VelluneData` is the final fallback. Set `VELLUNE_DATA_DIR` to choose an explicit location. The startup error dialog shows the active `crash.log` path, which includes the failing WebView2 stage, the profile, the runtime version, and any inherited `WEBVIEW2_USER_DATA_FOLDER`.
 

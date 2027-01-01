@@ -30,6 +30,11 @@ replace Vellune.exe.
 command. It adds:
 
 - `login`, `accounts` and the Takt download/account protocol used by Vellune;
+- `webget`: an internal proxy for the Apple Music web-player API. Vellune sends
+  the `media-user-token` from its Apple web sign-in over stdin; the helper
+  discovers and refreshes the public web-player developer JWT through
+  `ampapi` and returns the JSON response. Only `/v1/me/` and `/v1/catalog/`
+  GET paths are accepted;
 - `play`: an authenticated, long-running JSON-lines player controlled through
   stdin (`play`, `pause`, `resume`, `seek`, `volume`, `stop`, `quit`);
 - `playfile`: local ALAC playback for offline downloads through the same native
@@ -44,9 +49,11 @@ The Playback engine and FairPlay/HLS/ALAC packages are otherwise the bundled
 
 ## Runtime files
 
-The helper is started by Vellune with a private state directory under
-`%LOCALAPPDATA%\SonoraWindows\native`. Downloads are written to
-`%LOCALAPPDATA%\SonoraWindows\downloads`. It receives the Apple ID and password
-for sign-in through environment variables for the short-lived login process;
-the password is not stored by Vellune. Native session files are stored on disk
-by the helper under the state directory and should be treated as sensitive.
+The helper is started by Vellune with a private state directory under the
+active Vellune data folder's `native` directory. Downloads are written under its
+`downloads` directory. The active data folder is normally
+`%LOCALAPPDATA%\SonoraWindows`, with a portable `VelluneData` fallback selected
+by Vellune. The helper receives the Apple ID and password for native FairPlay
+sign-in through environment variables for the short-lived login process; the
+password is not stored by Vellune. Native session files are stored on disk by
+the helper under the state directory and should be treated as sensitive.

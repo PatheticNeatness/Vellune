@@ -282,8 +282,9 @@ partial class Vellune:Form {
     var raw=await Task.Run(()=>LoadData("library","[]"));
     var rows=await Task.Run(()=>new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.Deserialize<Track[]>(raw));
     foreach(var t in rows)tracks[t.id]=t;
-    Send(new {kind="init",state=LoadData("state","{}"),rows,configured=File.Exists(TokenPath),webFallback=webProfileFallback});
+    Send(new {kind="init",state=LoadData("state","{}"),rows,configured=HasAppleWebSession(),webFallback=webProfileFallback});
     RefreshNativeStatusLater();
+    ResumeAppleWebSessionLater();
     if(testing&&Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"){
      await Task.Delay(850);
      using(var f=File.Create(Path.Combine(root,"screen.png")))await home.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,f);
@@ -309,7 +310,6 @@ partial class Vellune:Form {
    }else if(msg.StartsWith("test:")&&testing){
     File.AppendAllText(Path.Combine(root,"log.txt"),msg+"\n");
     if(msg=="test:start")await home.CoreWebView2.CallDevToolsProtocolMethodAsync("Runtime.evaluate","{\"expression\":\"selfTest()\",\"userGesture\":true}");
-    if(msg=="test:sdk"){await StartKit("local.test.fixture");return;}
     if(msg=="test:done"){
      using(var f=File.Create(Path.Combine(root,"screen.png")))await home.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,f);
      Close();

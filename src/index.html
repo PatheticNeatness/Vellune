@@ -189,7 +189,7 @@ if('mediaSession' in navigator)for(let [k,fn] of Object.entries({play:resume,pau
 host.addEventListener('message',e=>{
  let m=e.data
  if(nativeEvent(m))return
- if(['response','connected','disconnected','status','ended','kitError'].includes(m.kind))return cloudEvent(m)
+ if(['response','connected','disconnected','authExpired','status','ended','appleError'].includes(m.kind))return cloudEvent(m)
  if(m.kind=='note')return note(m.text)
  if(m.kind=='busy'||m.kind=='idle'){scanning=m.kind=='busy';$('importer').disabled=scanning;$('importer').innerHTML=icon('plus')+(scanning?'Importing…':'Add music');return}
  if(m.rows)m.rows.forEach(t=>db.set(t.id,t))
@@ -206,7 +206,7 @@ host.addEventListener('message',e=>{
 async function selfTest(){
  const wait=ms=>new Promise(r=>setTimeout(r,ms))
  send('test:rows '+db.size);playAt(0);await wait(1400);send('test:play '+a.currentTime+' '+a.duration+' '+ctx.state+' '+a.error?.message)
- a.currentTime=3;favorite(current);sound();$('modal').close();await wait(600);send('test:seek '+a.currentTime);a.pause();editList(current);$('name').value='Test';$('create').requestSubmit();go(S.lists.length-1);send('test:playlist '+shown.length);go('songs');$('toast').hidden=true;send('test:sdk');await wait(4300)
+ a.currentTime=3;favorite(current);sound();$('modal').close();await wait(600);send('test:seek '+a.currentTime);a.pause();editList(current);$('name').value='Test';$('create').requestSubmit();go(S.lists.length-1);send('test:playlist '+shown.length);go('songs');$('toast').hidden=true
  amSongs=importAM([{type:'library-songs',id:'i.test',attributes:{name:'Example',artistName:'Artist',playParams:{catalogId:'123'}}}],true)
  go('amsongs');send('test:library '+shown.length+' '+shown[0]?.song)
  connected=true;amLists=[{id:'p.example',attributes:{name:'Example playlist'}}]

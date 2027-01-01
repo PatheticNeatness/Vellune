@@ -1,4 +1,4 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.4.6    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.5.0    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and the DLLs next to it. This build uses .NET Framework
@@ -16,7 +16,7 @@ start. For every attempt Vellune forces the Windows process environment
 variable WEBVIEW2_USER_DATA_FOLDER to that exact folder. This prevents an
 inherited WebView2 environment override from forcing every fallback back onto
 the same locked profile. If you see the "fallback profile" notice, reconnect
-Apple Music/MusicKit if needed. The main Web profile, local library, downloads
+Apple Music if needed. The main Web profile, local library, downloads
 and native FairPlay session are preserved. Close the older app to return to the
 normal profile.
 Vellune normally stores its library, settings, WebView2 profile and native Apple
@@ -32,18 +32,22 @@ installed runtime version, any inherited WEBVIEW2_USER_DATA_FOLDER, and the
 profile WebView2 actually used.
 
 APPLE MUSIC SETUP
-Open Apple Music > Connect Apple Music. This library step requires a developer
-token issued for Apple Music API / MusicKit and a subscriber account. The token
-is a signed JWT generated in your own developer environment:
-https://developer.apple.com/documentation/applemusicapi/generating-developer-tokens
-Never paste a private signing key, Apple password or Music User Token into the
-developer token field. The SDK runs at https://kit.sonora.invalid inside WebView2.
-Check any token origin restrictions against this origin. Vellune saves the
-developer token with Windows DPAPI for the current Windows user.
-MusicKit supplies the Apple Music library, playlist and catalog metadata. Use
-Reconnect on later launches. Use Replace developer token after expiry. Disconnect
-forgets the MusicKit developer token and requests MusicKit sign-out; WebView2 may
-retain Apple login cookies.
+Open Apple Music > Connect Apple Music. Apple's own music.apple.com login page
+opens inside Vellune. Sign in with your Apple Music account, including
+two-factor authentication when Apple asks for it. Vellune never asks for an
+Apple Developer account or for a developer token. Your password is entered on
+Apple's page; Vellune does not read or save it.
+
+After sign-in, Vellune captures the web player's media-user-token and asks the
+bundled helper to discover the public developer JWT that music.apple.com ships
+to every web player. The helper refreshes that JWT as needed. Vellune saves the
+web session, including these two tokens, in apple-web.bin using Windows DPAPI
+for the current Windows user. The WebView2 profile also keeps Apple's sign-in
+cookies. Sign in with the same Apple Music subscription that owns your library.
+Connect and Reconnect validate a saved session before using it, and Vellune
+tries to resume a saved session at startup. Disconnect forgets the saved web
+session, clears the Web profile's Apple cookies, and removes the web library
+rows; downloaded audio is kept.
 
 FAIRPLAY SIGN-IN
 Lossless playback and downloads need a separate native FairPlay sign-in. On the
@@ -51,22 +55,25 @@ Apple Music page open Native FairPlay and choose Sign in. Vellune uses your Appl
 ID and supports two-factor authentication. Your password is passed only to the
 helper process and Apple over TLS; it is not saved. Verification codes are used
 for that sign-in only. The helper also needs a current native Apple session for
-playback and downloads. The MusicKit connection alone is not enough for ALAC.
+playback and downloads. The Apple Music web connection alone is not enough for
+ALAC.
 
 The native Apple session files live under native\ in the active data folder
 (normally %LOCALAPPDATA%\SonoraWindows\native). They are not encrypted at rest;
 keep this folder private. Sign out from Native FairPlay to remove them.
 Downloaded audio lives under downloads\ in that active data folder. Disconnect
-removes MusicKit metadata and library rows, but keeps native downloads.
+removes web library metadata and library rows, but keeps native downloads.
 
 APPLE PLAYBACK AND QUALITY
 Open Audio quality from the sidebar or the Apple Music page. Available choices:
 High efficiency (HE-AAC), High quality (AAC 256), Lossless (ALAC up to 24/48)
 and Hi-Res Lossless (ALAC up to 24/192). Lossless choices need native FairPlay.
-When native FairPlay is not signed in, Apple playback falls back to MusicKit's
-High setting. Apple chooses the actual stream; a Hi-Res request can fall back to
-Lossless or to High. Audio quality shows the delivered codec, sample rate, bit
-depth, decoder and output details when native playback starts.
+All Apple Music playback and downloads now use the native FairPlay engine. If
+FairPlay is not signed in when you play an Apple track, Vellune opens the
+FairPlay sign-in instead of falling back to another player. Apple chooses the
+actual stream; a Hi-Res request can fall back to Lossless or to High. Audio
+quality shows the delivered codec, sample rate, bit depth, decoder and output
+details when native playback starts.
 
 Native playback can use the default shared Windows output or a named exclusive
 WASAPI endpoint. With Bit-perfect exclusive enabled, the helper opens the named
@@ -89,12 +96,13 @@ progress on the Downloads page and in Audio quality. Only ALAC downloads are
 kept; if Apple delivers AAC instead, Vellune reports an error and removes the
 partial download. Completed tracks are decrypted ALAC .m4a files and appear in
 Downloads and the local library. They play offline through Vellune's native
-player even when MusicKit is disconnected; audio quality shows the actual source
-format. Downloaded tracks can use bit-perfect output when it is enabled.
+player even when the Apple Music web session is disconnected; audio quality
+shows the actual source format. Downloaded tracks can use bit-perfect output
+when it is enabled.
 
 These files remain Apple content for your own offline listening under Apple's
 terms. They are not a license to redistribute music. Native downloads are
-separate from your MusicKit library rows. Vellune keeps re-downloaded files under
+separate from your web library rows. Vellune keeps re-downloaded files under
 a timestamped name if an older file is still open.
 
 LOCAL PLAYER
@@ -182,6 +190,9 @@ including the AGPL license, is bundled in src/native/amcore-hiro-go. The new
 command is player/cmd/vellune-helper. The helper uses the same core FairPlay,
 ALAC, HLS and player packages as Takt. Vellune-specific changes are:
   - account/login/download/device commands and an interactive JSON-lines player;
+  - webget: a private helper command that proxies Apple web-player library and
+    catalog requests using the signed-in web session and the public web-player
+    developer JWT, which the helper discovers and refreshes itself;
   - native local-file playback for offline downloads;
   - Windows DNS handling that keeps the operating system resolver when no
     explicit DNS server is configured;

@@ -3,8 +3,8 @@
 ## Versioning and commit titles
 
 Vellune uses the visible version as `major.minor.patch` in `src/Version.cs`,
-`src/kit.html`, the READMEs, and the release ZIP name. Use the real, current
-version in every release commit:
+the READMEs, and the release ZIP name. Use the real, current version in every
+release commit:
 
 ```text
 Release 0.4.1: Add Authenticode signing support
@@ -27,8 +27,8 @@ that makes the release; do not add a separate "bump version" commit.
 
 Before committing a release:
 
-1. Update `src/Version.cs`, `src/kit.html`, `README.md`, `README.txt`, and the
-   release ZIP name.
+1. Update `src/Version.cs`, `README.md`, `README.txt`, and the release ZIP
+   name.
 2. Build both executables and run the checks in this repository.
 3. Sign both executables with a publicly trusted code-signing certificate.
 4. Name the archive `Vellune-<version>-Windows-x64.zip`.

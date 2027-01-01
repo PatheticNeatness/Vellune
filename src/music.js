@@ -6,8 +6,8 @@ const QUALITIES=[['hires','Hi-Res Lossless','ALAC up to 24-bit / 192 kHz'],['los
 const am=(cmd,props={})=>send('am:'+JSON.stringify({cmd,...props}))
 const isAM=()=>{let t=track();return !!t?.apple||!!t?.nativeLocal}
 const media=()=>isAM()?remote:a
-function effectiveQuality(){return native.signedIn?(S.quality||'lossless'):'high'}
-function wantsBitPerfect(t){if(!S.bitPerfect)return false;if(t?.nativeLocal)return true;return !!native.signedIn&&['lossless','hires'].includes(effectiveQuality())}
+function effectiveQuality(){return S.quality||'lossless'}
+function wantsBitPerfect(t){if(!S.bitPerfect)return false;if(t?.nativeLocal)return true;return ['lossless','hires'].includes(effectiveQuality())}
 function volumeLocked(){return isAM()&&remote.quality?.output?.bitPerfect===true}
 const qualityNames={hires:'Hi-Res Lossless',lossless:'Lossless',high:'High quality',efficient:'High efficiency',aac:'AAC',alac:'ALAC'}
 function qualityTag(q,rate,bits,codec){
@@ -49,26 +49,22 @@ function nativeSection(){
  if(!native.available)return '<p>VelluneHelper.exe is missing from the app folder. Restore it to use native FairPlay playback and downloads.</p>'
  if(native.loading)return '<p>Checking native FairPlay sign-in…</p>'
  if(native.signedIn)return '<p>Signed in as '+esc(native.name||'Apple ID')+(native.region?' · '+esc(native.region):'')+'. Lossless ALAC is decrypted on this PC.</p>'+btn('close','Sign out','nativeLogout()','secondary','Sign out')
- return '<p>Sign in to Apple\'s native FairPlay service to play and download Lossless and Hi-Res Lossless. This is separate from MusicKit and supports two-factor authentication.</p>'+btn('apple','Sign in','nativeSignIn()','primary','Sign in for FairPlay')
+ return '<p>Sign in to Apple\'s native FairPlay service to play and download Lossless and Hi-Res Lossless. This is separate from the Apple Music web library sign-in and supports two-factor authentication.</p>'+btn('apple','Sign in','nativeSignIn()','primary','Sign in for FairPlay')
 }
 function cloudHome(){
  let v=$('view');shown=[]
  let buttons=connected?btn('recent','Refresh','syncAM()','primary','Sync library')+btn('close','Disconnect',"am('forget')",'secondary','Disconnect'):btn('apple','Connect','setupAM()','primary',configured?'Reconnect':'Connect Apple Music')
  let html='<div id=hero><div id=disc></div><div class=cap>Vellune &nbsp; / &nbsp; Apple Music &amp; FairPlay</div><h1>Apple Music</h1><p>'+esc(progress||(connected?amSongs.length+' songs · '+amLists.length+' playlists':'Your library, playlists and queue in Vellune.'))+'</p><div class=line>'+buttons+'</div></div>'
  html+='<div class="line toolbar"><h2>'+(connected?'Library':'Connect your library')+'</h2></div>'
- if(!connected)html+='<p>Use an Apple Music developer token and sign in with MusicKit. MusicKit supplies library and catalog data; playback uses native FairPlay when you are signed in there.</p>'+(configured?'<button onclick="setupAM(true)">Replace developer token</button><button onclick="am(\'forget\')">Forget token</button>':'')
+ if(!connected)html+='<p>Sign in with your Apple Music account on Apple\'s own web page. Vellune keeps the web session for library and catalog access, then uses native FairPlay for all Apple Music playback and downloads.</p>'
  else html+=btn('songs','Apple Music songs',"go('amsongs')",'secondary','Songs · '+amSongs.length)+'<div class="line toolbar"><h2>Apple Music playlists</h2></div><div class=groups>'+amLists.map((l,i)=>'<button class=group onclick="openAM('+i+')"><div class=art>'+icon('list')+'</div><b>'+esc(l.attributes?.name||'Playlist')+'</b></button>').join('')+'</div>'
  html+='<div class="line toolbar"><h2>Native FairPlay</h2></div>'+nativeSection()
  if(native.signedIn)html+='<div class="line">'+btn('eq','Audio quality and downloads','quality()','secondary','Audio quality')+'</div>'
  v.innerHTML=html
 }
-function setupAM(change=false){
- if(configured&&!change)return am('connect',{token:''})
- modal('Connect Apple Music','<p>Enter a signed Apple Music developer token (JWT). Vellune stores it using Windows data protection. Never enter your private key or Apple password here.</p><form id=auth><input type=password required autocomplete=off id=jwt placeholder="Developer token"><button class=primary>Continue to Apple</button></form>')
- $('auth').onsubmit=e=>{e.preventDefault();let token=$('jwt').value.trim();$('jwt').value='';$('modal').close();am('connect',{token})}
-}
+function setupAM(){am('connect')}
 function nativeSignIn(error=''){
- modal('FairPlay sign-in','<p>Use your Apple ID to let Vellune request native ALAC keys from Apple. Two-factor authentication is supported. Your password goes only to Vellune\'s helper process and Apple over TLS; it is not saved. The native Apple session is stored under %LOCALAPPDATA%\\SonoraWindows\\native.</p>'+(error?'<p style="color:#ffb6a8">'+esc(error)+'</p>':'')+'<form id=nativeSignInForm><input id=appleId type=email required autocomplete=username placeholder="Apple ID"><input id=applePassword type=password required autocomplete=current-password placeholder="Apple ID password"><button class=primary>Continue</button></form>')
+ modal('FairPlay sign-in','<p>Use your Apple ID to let Vellune request native ALAC keys from Apple. Two-factor authentication is supported. Your password goes only to Vellune\'s helper process and Apple over TLS; it is not saved. The native Apple session is stored in the native folder of Vellune\'s active data folder.</p>'+(error?'<p style="color:#ffb6a8">'+esc(error)+'</p>':'')+'<form id=nativeSignInForm><input id=appleId type=email required autocomplete=username placeholder="Apple ID"><input id=applePassword type=password required autocomplete=current-password placeholder="Apple ID password"><button class=primary>Continue</button></form>')
  $('modal').dataset.kind='nativeSignIn'
  $('nativeSignInForm').onsubmit=e=>{
   e.preventDefault();let u=$('appleId').value.trim(),p=$('applePassword').value;$('applePassword').value=''
@@ -109,7 +105,7 @@ function quality(){
  h+='<h3>Apple Music playback</h3>'
  if(!native.available)h+='<p>Native FairPlay is unavailable because VelluneHelper.exe is missing.</p>'
  else if(native.loading)h+='<p>Checking the native FairPlay sign-in…</p>'
- else if(!native.signedIn)h+='<p>MusicKit can play AAC High. Sign in to native FairPlay to unlock Lossless and Hi-Res Lossless.</p>'+btn('apple','Sign in for FairPlay','nativeSignIn()','primary','Sign in for FairPlay')
+ else if(!native.signedIn)h+='<p>Sign in to native FairPlay to play and download Lossless and Hi-Res Lossless.</p>'+btn('apple','Sign in for FairPlay','nativeSignIn()','primary','Sign in for FairPlay')
  else h+='<p>Native FairPlay is signed in'+(native.region?' · '+esc(native.region):'')+'. Quality and output changes apply to the next track.</p>'
  h+=QUALITIES.map(([id,label,detail])=>{let locked=(id=='lossless'||id=='hires')&&!native.signedIn;return '<button class="choice '+(selected==id?'on':'')+'" style="display:block;text-align:left" onclick="chooseQuality(\''+id+'\')"><b>'+esc(label)+'</b>'+(locked?' <span class="by">(requires FairPlay sign-in)</span>':'')+'<br><span class="by">'+esc(detail)+'</span></button>'}).join('')
  if(native.signedIn){
@@ -206,11 +202,14 @@ function cloudEvent(m){
    try{if(m.error)throw Error(m.error);p.resolve(JSON.parse(m.body))}catch(e){p.reject(e)}return}
   case 'connected':connected=configured=true;go('apple');syncAM();return
   case 'disconnected':
+  case 'authExpired':{
    serial++;session++;connected=configured=false;progress=storefront='';amSongs=[];amLists=[];results=[]
-   if(isAM()){current='';S.idx=-1;a.removeAttribute('src');a.load()}
+   let t=track();if(t&&!t.nativeLocal){serial++;am('stop');remote.paused=true;remote.quality=null;current='';S.idx=-1;a.removeAttribute('src');a.load()}
    for(let [id,t] of db)if(t.apple)db.delete(id)
    S.idx=S.queue.slice(0,S.idx+1).filter(id=>db.has(id)).length-1
-   S.queue=S.queue.filter(id=>db.has(id));save();go('apple');player();return
+   S.queue=S.queue.filter(id=>db.has(id));save();go('apple');player()
+   if(m.kind=='authExpired')note(m.text||'Apple Music web session expired. Connect Apple Music again.',7000)
+   return}
   case 'status':
    if(!isAM()||String(serial)!=m.serial)return
    let before=remote.paused,oldQuality=remote.quality
@@ -218,7 +217,7 @@ function cloudEvent(m){
    if(before&&!remote.paused)a.onplaying()
    if(before!=remote.paused)player();else tick();return
   case 'ended':if(isAM()&&String(serial)==m.serial){remote.paused=true;remote.currentTime=remote.duration;a.onended()}return
-  case 'kitError':remote.paused=true;remote.quality=null;player();note(m.text,6000);return
+  case 'appleError':remote.paused=true;remote.quality=null;player();note(m.text,6000);return
  }
 }
 async function resolveCatalog(t){
@@ -255,10 +254,11 @@ async function cloudPlay(){
  if(!t.song)await resolveCatalog(t)
  if(n!==serial||t!==track()||!connected)return
  if(!t.song)return note('No Apple catalog match for this track.')
+ if(!native.available){note('VelluneHelper.exe is missing. Native FairPlay is required for Apple Music playback.');return}
+ if(!native.signedIn){note('Sign in to native FairPlay to play Apple Music.');nativeSignIn();return}
  remote={paused:true,currentTime:0,duration:t.seconds||0,quality:null}
  let bp=wantsBitPerfect(t)
- if(native.signedIn)am('play',{serial:String(n),song:String(t.song),quality:effectiveQuality(),device:S.device||'',bitPerfect:bp,volume:String(bp?1:(a.muted?0:a.volume))})
- else am('play',{serial:String(n),song:String(t.song),volume:String(a.muted?0:a.volume)})
+ am('play',{serial:String(n),song:String(t.song),quality:effectiveQuality(),device:S.device||'',bitPerfect:bp,volume:String(bp?1:(a.muted?0:a.volume))})
 }
 function seekTo(t){if(isAM())am('seek',{seconds:String(t)});else a.currentTime=t}
 function cloudVolume(){

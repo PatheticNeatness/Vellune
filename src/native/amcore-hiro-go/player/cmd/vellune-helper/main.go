@@ -66,6 +66,10 @@ func main() {
 			err = cmdSDK(ctx, cmd, args, os.Stdout)
 		}
 		stop()
+	case "webget":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err = cmdWebGet(ctx, args)
+		stop()
 	case "-h", "--help", "help":
 		usage()
 		return

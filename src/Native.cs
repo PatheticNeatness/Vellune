@@ -263,7 +263,7 @@ partial class Vellune {
    if(!active)return;
    lock(nativeStateLock){nativeActive=false;}
    state.ErrorSent=true;
-   Send(new{kind="kitError",text=Str(m,"message","Native playback failed")});
+   Send(new{kind="appleError",text=Str(m,"message","Native playback failed")});
   }
  }
  void NativeProcessExited(NativeProcessState state,Process p,int exit){
@@ -279,7 +279,7 @@ partial class Vellune {
    string text;lock(nativeStateLock)text=state.Error.ToString();
    string message=SafeError(text,exit);
    if(exit==0)message="Native playback stopped unexpectedly";
-   Send(new{kind="kitError",text=message});
+   Send(new{kind="appleError",text=message});
   });
  }
  NativeProcessState StartNativePlayerProcess(string args,string mode,string config){
@@ -306,11 +306,10 @@ partial class Vellune {
   bool bitPerfect=Flag(m,"bitPerfect")&&(quality=="lossless"||quality=="hires");
   double volume=Clamp(Num(m,"volume",1),0,1);
   if(!nativeSignedIn){
-   var kit=new Dictionary<string,object>{{"cmd","play"},{"serial",serial},{"song",song},{"volume",volume.ToString("0.###",CultureInfo.InvariantCulture)}};
-   KitMessage(kit);return;
+   Send(new{kind="appleError",text="Sign in to native FairPlay to play Apple Music."});return;
   }
-  if(!NativeAvailable){Send(new{kind="kitError",text="VelluneHelper.exe is missing. Rebuild or restore the native helper."});return;}
-  if(!Regex.IsMatch(song??"",@"^[0-9]+$")||serial.Length==0){Send(new{kind="kitError",text="This Apple Music track has no usable catalog ID."});return;}
+  if(!NativeAvailable){Send(new{kind="appleError",text="VelluneHelper.exe is missing. Rebuild or restore the native helper."});return;}
+  if(!Regex.IsMatch(song??"",@"^[0-9]+$")||serial.Length==0){Send(new{kind="appleError",text="This Apple Music track has no usable catalog ID."});return;}
   string config=quality+"|"+(bitPerfect?"1":"0")+"|"+device;
   bool reuse;
   lock(nativeStateLock)reuse=nativePlayer!=null&&!nativePlayer.HasExited&&nativePlayerState!=null&&nativePlayerState.Mode=="stream"&&nativePlayerConfig==config;
@@ -330,8 +329,8 @@ partial class Vellune {
  void NativePlayFile(Dictionary<string,object> m){
   string serial=Str(m,"serial"),id=Str(m,"id");
   Track t;lock(nativeStateLock)tracks.TryGetValue(id,out t);
-  if(t==null||!t.nativeLocal||!File.Exists(t.path)){Send(new{kind="kitError",text="The downloaded audio file is missing."});return;}
-  if(!NativeAvailable){Send(new{kind="kitError",text="VelluneHelper.exe is missing. Rebuild or restore the native helper."});return;}
+  if(t==null||!t.nativeLocal||!File.Exists(t.path)){Send(new{kind="appleError",text="The downloaded audio file is missing."});return;}
+  if(!NativeAvailable){Send(new{kind="appleError",text="VelluneHelper.exe is missing. Rebuild or restore the native helper."});return;}
   string device=CleanMeta(m.ContainsKey("device")?m["device"]:"",260);
   bool bitPerfect=Flag(m,"bitPerfect");double volume=bitPerfect?1:Clamp(Num(m,"volume",1),0,1);
   string args="playfile --file "+Q(t.path)+" --volume "+volume.ToString("0.###",CultureInfo.InvariantCulture);
