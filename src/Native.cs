@@ -56,6 +56,11 @@ partial class Vellune {
  }
  static Dictionary<string,object> Obj(object value){return value as Dictionary<string,object>;}
  static string Q(string s){return "\""+(s??"").Replace("\"","\\\"")+"\"";}
+ string NativeDsp(Dictionary<string,object> m){
+  if(m==null||!m.ContainsKey("dsp"))return "";
+  var d=m["dsp"] as Dictionary<string,object>;
+  return d==null?"":json.Serialize(d);
+ }
  static bool ValidNativeQuality(string q){return q=="efficient"||q=="high"||q=="lossless"||q=="hires";}
  static double Clamp(double v,double lo,double hi){return v<lo?lo:v>hi?hi:v;}
  static string CleanMeta(object value,int max){
@@ -282,10 +287,10 @@ partial class Vellune {
    Send(new{kind="appleError",text=message});
   });
  }
- NativeProcessState StartNativePlayerProcess(string args,string mode,string config){
+ NativeProcessState StartNativePlayerProcess(string args,string mode,string config,IDictionary<string,string> extra=null){
   StopNativePlayer();
   var state=new NativeProcessState{Mode=mode,Config=config};
-  var psi=NativeStartInfo(args,true);
+  var psi=NativeStartInfo(args,true,extra);
   var p=new Process{StartInfo=psi,EnableRaisingEvents=true};
   int gen;
   lock(nativeStateLock){
@@ -303,6 +308,7 @@ partial class Vellune {
   string serial=Str(m,"serial"),song=Str(m,"song");
   string quality=Str(m,"quality","high");if(!ValidNativeQuality(quality))quality="high";
   string device=CleanMeta(m.ContainsKey("device")?m["device"]:"",260);
+  string dsp=NativeDsp(m);
   bool bitPerfect=Flag(m,"bitPerfect")&&(quality=="lossless"||quality=="hires");
   double volume=Clamp(Num(m,"volume",1),0,1);
   if(!nativeSignedIn){
@@ -317,7 +323,7 @@ partial class Vellune {
    string args="play --state "+Q(NativeStateDir)+" --quality "+quality;
    if(device.Length>0)args+=" --device "+Q(device);
    if(bitPerfect)args+=" --bitperfect";
-   StartNativePlayerProcess(args,"stream",config);
+   StartNativePlayerProcess(args,"stream",config,dsp.Length>0?new Dictionary<string,string>{{"VELLUNE_DSP",dsp}}:null);
   }else{
    lock(nativeStateLock)if(nativePlayerState!=null)nativePlayerState.ErrorSent=false;
   }
@@ -332,11 +338,12 @@ partial class Vellune {
   if(t==null||!t.nativeLocal||!File.Exists(t.path)){Send(new{kind="appleError",text="The downloaded audio file is missing."});return;}
   if(!NativeAvailable){Send(new{kind="appleError",text="VelluneHelper.exe is missing. Rebuild or restore the native helper."});return;}
   string device=CleanMeta(m.ContainsKey("device")?m["device"]:"",260);
+  string dsp=NativeDsp(m);
   bool bitPerfect=Flag(m,"bitPerfect");double volume=bitPerfect?1:Clamp(Num(m,"volume",1),0,1);
   string args="playfile --file "+Q(t.path)+" --volume "+volume.ToString("0.###",CultureInfo.InvariantCulture);
   if(device.Length>0)args+=" --device "+Q(device);
   if(bitPerfect)args+=" --bitperfect";
-  StartNativePlayerProcess(args,"file","");
+  StartNativePlayerProcess(args,"file","",dsp.Length>0?new Dictionary<string,string>{{"VELLUNE_DSP",dsp}}:null);
   lock(nativeStateLock){nativeBitPerfect=bitPerfect;nativeActive=true;nativePlayerSerial=serial;}
   Send(new{kind="note",text="Loading "+t.title+(bitPerfect?" · bit-perfect":"")+"…"});
  }
@@ -345,7 +352,8 @@ partial class Vellune {
   var message=new Dictionary<string,object>{{"cmd",cmd}};
   if(cmd=="seek")message["seconds"]=Num(m,"seconds");
   else if(cmd=="volume")message["volume"]=Clamp(Num(m,"volume",1),0,1);
-  if(cmd!="seek"&&cmd!="volume"&&cmd!="pause"&&cmd!="resume"&&cmd!="stop")return false;
+  else if(cmd=="dsp"){if(!m.ContainsKey("dsp"))return false;message["dsp"]=m["dsp"];}
+  if(cmd!="seek"&&cmd!="volume"&&cmd!="pause"&&cmd!="resume"&&cmd!="stop"&&cmd!="dsp")return false;
   if(cmd=="volume"){
    lock(nativeStateLock)if(nativeBitPerfect)return true;
   }

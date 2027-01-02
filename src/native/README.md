@@ -39,6 +39,9 @@ command. It adds:
   stdin (`play`, `pause`, `resume`, `seek`, `volume`, `stop`, `quit`);
 - `playfile`: local ALAC playback for offline downloads through the same native
   decoder and WASAPI output;
+- Vellune sound processing: a `VELLUNE_DSP` snapshot for startup and a live
+  `dsp` command. Classic uses the engine equalizer; Aurora adds portable stereo
+  width, linked dynamics and a soft limiter. Bit-perfect output bypasses DSP;
 - `devices`: enumerate shared/system and exclusive WASAPI outputs;
 - sanitized JSON errors and per-track quality signal-path events;
 - Windows-safe DNS behavior that keeps the OS resolver unless an explicit

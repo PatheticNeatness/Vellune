@@ -76,6 +76,7 @@ partial class Vellune {
    appleWebSession=null;
    try{if(File.Exists(AppleWebSessionPath))File.Delete(AppleWebSessionPath);}catch{}
    try{if(File.Exists(Path.Combine(root,"developer.bin")))File.Delete(Path.Combine(root,"developer.bin"));}catch{}
+   try{if(File.Exists(Path.Combine(root,"apple-library.json")))File.Delete(Path.Combine(root,"apple-library.json"));}catch{}
   }
  }
  bool HasAppleWebSession(){return LoadAppleWebSession()!=null;}
@@ -258,6 +259,7 @@ partial class Vellune {
   try{check=await CheckAppleWebSession(false);}
   finally{appleWebGate.Release();}
   if(check.State=="valid"){Send(new{kind="connected"});return;}
+  if(check.State=="invalid"){Send(new{kind="authExpired",text="Apple Music web session expired. Connect Apple Music again to refresh your library."});await ShowAppleWebLogin();return;}
   if(check.State=="failed"){Send(new{kind="note",text="Could not verify Apple Music: "+check.Error,timeout=7000});return;}
   await ShowAppleWebLogin();
  }
@@ -293,7 +295,7 @@ partial class Vellune {
   }
   if(cmd=="play"){await NativePlay(m);return;}
   if(cmd=="playfile"){NativePlayFile(m);return;}
-  if(cmd=="pause"||cmd=="resume"||cmd=="seek"||cmd=="volume"||cmd=="stop"){
+  if(cmd=="pause"||cmd=="resume"||cmd=="seek"||cmd=="volume"||cmd=="stop"||cmd=="dsp"){
    NativeTransport(m);return;
   }
   if(cmd=="get"){

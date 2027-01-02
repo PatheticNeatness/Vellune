@@ -282,7 +282,7 @@ partial class Vellune:Form {
     var raw=await Task.Run(()=>LoadData("library","[]"));
     var rows=await Task.Run(()=>new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.Deserialize<Track[]>(raw));
     foreach(var t in rows)tracks[t.id]=t;
-    Send(new {kind="init",state=LoadData("state","{}"),rows,configured=HasAppleWebSession(),webFallback=webProfileFallback});
+    Send(new {kind="init",state=LoadData("state","{}"),rows,configured=HasAppleWebSession(),appleCache=LoadData("apple-library",""),webFallback=webProfileFallback});
     RefreshNativeStatusLater();
     ResumeAppleWebSessionLater();
     if(testing&&Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"){
@@ -293,6 +293,7 @@ partial class Vellune:Form {
     if(testing)await Scan(new[]{Path.Combine(root,"sample.wav")});
    }
    else if(msg.StartsWith("save:"))Save("state",msg.Substring(5));
+   else if(msg.StartsWith("cacheAM:"))Save("apple-library",msg.Substring(8));
    else if(msg.StartsWith("am:"))await AppleRequest(msg.Substring(3));
    else if(msg=="folder"&&!busy){
     using(var d=new FolderBrowserDialog(){Description="Choose a music folder to import, including subfolders",ShowNewFolderButton=false}){

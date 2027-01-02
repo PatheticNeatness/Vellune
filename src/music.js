@@ -1,8 +1,86 @@
-let connected=false,configured=false,amLists=[],amSongs=[],results=[],cloudTitle='',storefront='',progress='',session=0
+let connected=false,configured=false,amLists=[],amSongs=[],amListIndex=-1,results=[],cloudTitle='',storefront='',progress='',session=0
 let remote={paused:true,currentTime:0,duration:0,quality:null},serial=0,requestId=0,pending=new Map()
 let native={available:false,loading:true,signedIn:false,name:'',region:''},nativeDevices=null,downloads={}
 let downloadRefresh=0
 const QUALITIES=[['hires','Hi-Res Lossless','ALAC up to 24-bit / 192 kHz'],['lossless','Lossless','ALAC up to 24-bit / 48 kHz'],['high','High quality','AAC 256 kbps'],['efficient','High efficiency','HE-AAC 64 kbps']]
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,Number.isFinite(+v)?+v:0))
+const SOUND_CLASSIC_BANDS=[60,250,1000,4000,12000]
+const SOUND_AURORA_BANDS=[31,63,125,250,500,1000,2000,4000,8000,16000]
+const SOUND_CLASSIC_PRESETS={
+ flat:{label:'Flat',gains:[0,0,0,0,0]},
+ clarity:{label:'Clarity',gains:[1.5,.8,1.2,3.2,2.2]},
+ vocals:{label:'Vocals',gains:[-2,-1,3,4,1]},
+ bass:{label:'Bass boost',gains:[7,4,1,0,1]},
+ old:{label:'Old recordings',gains:[2,0,2,-1,-3]}
+}
+const SOUND_AURORA_STYLES={
+ original:{label:'Aurora 1.0',note:'Warm adaptive tone',intensity:55,bass:60,presence:55,width:55,detail:40},
+ adaptive:{label:'Adaptive',note:'Balanced detail and dynamics',intensity:60,bass:58,presence:58,width:60,detail:50},
+ reference:{label:'Reference',note:'Narrow, restrained tone',intensity:25,bass:50,presence:50,width:20,detail:30},
+ immersive:{label:'Immersive',note:'Wide stereo stage',intensity:70,bass:62,presence:55,width:90,detail:45},
+ studio:{label:'Studio',note:'Vocal presence without heavy bass',intensity:55,bass:35,presence:80,width:35,detail:50},
+ restore:{label:'Restore',note:'Lift quiet detail and air',intensity:55,bass:55,presence:58,width:50,detail:85},
+ impact:{label:'Impact',note:'Full low end and punch',intensity:75,bass:90,presence:55,width:45,detail:40},
+ custom:{label:'Custom',note:'Your own Aurora tuning'}
+}
+function newSoundSettings(){
+ return {enabled:false,mode:'classic',compareDry:false,classic:{preset:'clarity',strength:100,bass:0,clarity:0,eq:[0,0,0,0,0]},aurora:{style:'adaptive',intensity:60,bass:58,presence:58,width:60,detail:50,eq:[0,0,0,0,0,0,0,0,0,0]}}
+}
+function ensureSound(){
+ if(!S.sound||typeof S.sound!=='object'){
+  const migrated=newSoundSettings()
+  if(Array.isArray(S.eq)){migrated.classic.eq=S.eq.slice(0,5).map(v=>clamp(v,-10,10));migrated.enabled=S.eq.some(v=>Math.abs(+v||0)>.001)}
+  S.sound=migrated
+ }
+ const d=S.sound,c=d.classic||{},a=d.aurora||{}
+ d.mode=d.mode==='aurora'?'aurora':'classic';d.enabled=!!d.enabled;d.compareDry=!!d.compareDry
+ d.classic={preset:SOUND_CLASSIC_PRESETS[c.preset]?c.preset:'clarity',strength:clamp(c.strength??100,0,100),bass:clamp(c.bass??0,-100,100),clarity:clamp(c.clarity??0,-100,100),eq:Array.from({length:5},(_,i)=>clamp(c.eq?.[i]??0,-10,10))}
+ d.aurora={style:SOUND_AURORA_STYLES[a.style]?a.style:'adaptive',intensity:clamp(a.intensity??60,0,100),bass:clamp(a.bass??58,0,100),presence:clamp(a.presence??58,0,100),width:clamp(a.width??60,0,100),detail:clamp(a.detail??50,0,100),eq:Array.from({length:10},(_,i)=>clamp(a.eq?.[i]??0,-9,9))}
+ return d
+}
+function classicGains(){
+ const d=ensureSound().classic,p=(SOUND_CLASSIC_PRESETS[d.preset]||SOUND_CLASSIC_PRESETS.flat).gains
+ return p.map((g,i)=>clamp(g*d.strength/100+(i<2?d.bass*.04:0)+(i>=3?d.clarity*.03:0)+d.eq[i],-12,12))
+}
+function auroraGains(){
+ const d=ensureSound().aurora,scale=d.intensity/55
+ const low=(d.bass-50)/50*4.5*scale,pres=(d.presence-50)/50*4*scale,det=(d.detail-40)/60*4*scale
+ const tone=[0,0,0,0,0,0,0,0,0,0]
+ for(let i=0;i<4;i++)tone[i]+=low*(1-i*.18)
+ tone[6]+=pres*.55;tone[7]+=pres;tone[8]+=det*.65;tone[9]+=det
+ return tone.map((v,i)=>clamp(v+d.eq[i],-12,12))
+}
+function auroraWidth(w){return clamp(.4+clamp(w,0,100)*.012,.4,1.6)}
+function soundActive(){const d=ensureSound();return d.enabled&&!d.compareDry}
+function soundSummary(){
+ const d=ensureSound();if(!d.enabled)return 'Sound off';if(d.compareDry)return 'Compare dry'
+ return d.mode==='aurora'?'Aurora · '+SOUND_AURORA_STYLES[d.aurora.style].label:'Classic · '+SOUND_CLASSIC_PRESETS[d.classic.preset].label
+}
+function dspConfig(){
+ const d=ensureSound()
+ if(!d.enabled||d.compareDry)return {mode:'off',preampDb:0,bands:[]}
+ const aurora=d.mode==='aurora',gains=aurora?auroraGains():classicGains(),centers=aurora?SOUND_AURORA_BANDS:SOUND_CLASSIC_BANDS
+ const bands=centers.map((hz,i)=>({frequency:hz,q:aurora?1.4:(i==0||i==4?0.8:1),gainDb:gains[i]}))
+ const maxGain=Math.max(0,...gains)
+ return {mode:aurora?'aurora':'classic',preampDb:+(maxGain? -maxGain*(aurora?.7:1)-.2:0).toFixed(3),bands,width:aurora?auroraWidth(d.aurora.width):1,intensity:aurora?d.aurora.intensity:0}
+}
+function restoreAppleCache(raw){
+ try{
+  const cache=typeof raw==='string'?JSON.parse(raw||''):raw
+  if(!cache||!Array.isArray(cache.songs)||!Array.isArray(cache.lists))return false
+  for(const t of cache.songs)if(t&&t.id)db.set(t.id,t)
+  amSongs=cache.songs.map(t=>t.id).filter(Boolean);amLists=cache.lists
+  return true
+ }catch{return false}
+}
+function saveAppleCache(){
+ try{send('cacheAM:'+JSON.stringify({songs:amSongs.map(id=>db.get(id)).filter(Boolean),lists:amLists}))}catch{}
+}
+let nativeDspTimer=0
+function scheduleNativeDsp(){
+ clearTimeout(nativeDspTimer)
+ nativeDspTimer=setTimeout(()=>{if(isAM()&&native.signedIn)am('dsp',{dsp:dspConfig()})},120)
+}
 const am=(cmd,props={})=>send('am:'+JSON.stringify({cmd,...props}))
 const isAM=()=>{let t=track();return !!t?.apple||!!t?.nativeLocal}
 const media=()=>isAM()?remote:a
@@ -59,7 +137,7 @@ function cloudHome(){
  if(!connected)html+='<p>Sign in with your Apple Music account on Apple\'s own web page. Vellune keeps the web session for library and catalog access, then uses native FairPlay for all Apple Music playback and downloads.</p>'
  else html+=btn('songs','Apple Music songs',"go('amsongs')",'secondary','Songs · '+amSongs.length)+'<div class="line toolbar"><h2>Apple Music playlists</h2></div><div class=groups>'+amLists.map((l,i)=>'<button class=group onclick="openAM('+i+')"><div class=art>'+icon('list')+'</div><b>'+esc(l.attributes?.name||'Playlist')+'</b></button>').join('')+'</div>'
  html+='<div class="line toolbar"><h2>Native FairPlay</h2></div>'+nativeSection()
- if(native.signedIn)html+='<div class="line">'+btn('eq','Audio quality and downloads','quality()','secondary','Audio quality')+'</div>'
+ if(native.signedIn)html+='<div class="line">'+btn('eq','Sound & quality and downloads','quality()','secondary','Sound & quality')+'</div>'
  v.innerHTML=html
 }
 function setupAM(){am('connect')}
@@ -99,6 +177,55 @@ function downloadProgressHtml(){
  if(!rows.length)return ''
  return '<h3>Downloads in progress</h3>'+rows.map(([id,d])=>'<div style="margin:10px 0"><div class="line"><span class="cut">'+esc(d.title||id)+'</span><div class=spacer></div><span class=by>'+Math.round((d.progress||0)*100)+'%</span></div><div class=progress><span style="width:'+Math.round((d.progress||0)*100)+'%"></span></div></div>').join('')
 }
+function soundRange(section,key,label,value,min,max,unit=''){
+ return '<div class="soundSlider"><div class="line"><span>'+esc(label)+'</span><div class=spacer></div><output>'+esc(value+unit)+'</output></div><input type=range aria-label="'+esc(label)+'" min='+min+' max='+max+' value='+value+' data-unit="'+esc(unit)+'" oninput="setSoundValue(\''+section+'\',\''+key+'\',this.value,this)" onchange="save();player()"></div>'
+}
+function soundBandRange(section,index,label,value,min,max){
+ return '<div class="soundSlider"><div class="line"><span>'+esc(label)+'</span><div class=spacer></div><output>'+esc(value+' dB')+'</output></div><input type=range aria-label="'+esc(label)+'" min='+min+' max='+max+' value='+value+' data-unit=" dB" oninput="setSoundBand(\''+section+'\','+index+',this.value,this)" onchange="save();player()"></div>'
+}
+function soundPanel(){
+ const d=ensureSound(),c=d.classic,a=d.aurora,cls=id=>d.mode===id?'on':''
+ let h='<h3>Sound engine</h3><p class=by>Classic and Aurora are Vellune\'s Windows implementations of the two Takt-style engines. Classic shapes tone with EQ and tone controls. Aurora adds adaptive dynamics, stereo width and a 10-band EQ.</p>'
+ h+='<div class="line">'+'<button id=soundToggle class="'+(d.enabled?'primary':'secondary')+'" onclick="toggleSound()">'+icon('eq')+'Sound processing: '+(d.enabled?'On':'Off')+'</button>'+'<button id=soundCompare class="secondary '+(d.compareDry?'on':'')+'" onclick="toggleCompareDry()">Compare dry: '+(d.compareDry?'On':'Off')+'</button></div>'
+ h+='<div class=groups style="grid-template-columns:1fr 1fr;gap:10px"><button class="choice '+cls('classic')+'" onclick="setSoundMode(\'classic\')"><b>Classic</b><br><span class=by>EQ presets, strength and tone controls</span></button><button class="choice '+cls('aurora')+'" onclick="setSoundMode(\'aurora\')"><b>Aurora</b><br><span class=by>Styles, adaptive dynamics, width and 10-band EQ</span></button></div>'
+ if(d.mode==='classic'){
+  h+='<h3>Classic tone</h3><div style="display:flex;flex-wrap:wrap;gap:8px">'+Object.entries(SOUND_CLASSIC_PRESETS).map(([key,p])=>'<button class="secondary '+(c.preset===key?'on':'')+'" onclick="setClassicPreset(\''+key+'\')">'+esc(p.label)+'</button>').join('')+'</div>'
+  h+=soundRange('classic','strength','Effect strength',c.strength,0,100,'%')
+  h+=soundRange('classic','bass','Bass boost',c.bass,-100,100,'%')
+  h+=soundRange('classic','clarity','Clarity boost',c.clarity,-100,100,'%')
+  h+='<h4>Five-band EQ</h4>'+SOUND_CLASSIC_BANDS.map((hz,i)=>soundBandRange('classic',i,hz+' Hz',c.eq[i],-10,10)).join('')
+ }else{
+  const style=SOUND_AURORA_STYLES[a.style]
+  h+='<h3>Aurora style</h3><div style="display:flex;flex-wrap:wrap;gap:8px">'+Object.entries(SOUND_AURORA_STYLES).map(([key,s])=>'<button class="secondary '+(a.style===key?'on':'')+'" onclick="setAuroraStyle(\''+key+'\')">'+esc(s.label)+'</button>').join('')+'</div><p class=by>'+esc(style.note)+'</p>'
+  h+=soundRange('aurora','intensity','Intensity',a.intensity,0,100,'%')
+  h+=soundRange('aurora','bass','Fullness / bass',a.bass,0,100,'%')
+  h+=soundRange('aurora','presence','Vocal presence',a.presence,0,100,'%')
+  h+=soundRange('aurora','width','Stereo width',a.width,0,100,'%')
+  h+=soundRange('aurora','detail','Detail',a.detail,0,100,'%')
+  h+='<h4>Aurora graphic EQ</h4>'+SOUND_AURORA_BANDS.map((hz,i)=>soundBandRange('aurora',i,hz+' Hz',a.eq[i],-9,9)).join('')
+ }
+ h+='<p class=by>Bit-perfect exclusive playback bypasses all DSP. Other Apple Music streams use the native DSP path; local files use Web Audio. Sound changes take effect live while a native player is active. Compare dry temporarily bypasses processing.</p>'
+ return h
+}
+function setSoundMode(mode){const d=ensureSound();d.mode=mode==='aurora'?'aurora':'classic';d.enabled=true;save();applySound();quality();player()}
+function toggleSound(){const d=ensureSound();d.enabled=!d.enabled;save();applySound();quality();player()}
+function toggleCompareDry(){const d=ensureSound();d.compareDry=!d.compareDry;save();applySound();quality();player()}
+function setClassicPreset(preset){const d=ensureSound();if(!SOUND_CLASSIC_PRESETS[preset])return;d.mode='classic';d.classic.preset=preset;d.enabled=true;save();applySound();quality();player()}
+function setAuroraStyle(style){const d=ensureSound();if(!SOUND_AURORA_STYLES[style])return;d.mode='aurora';d.aurora.style=style;if(style!=='custom'){const s=SOUND_AURORA_STYLES[style];Object.assign(d.aurora,{intensity:s.intensity,bass:s.bass,presence:s.presence,width:s.width,detail:s.detail})}d.enabled=true;save();applySound();quality();player()}
+function setSoundValue(section,key,value,input){
+ const d=ensureSound(),min=+input.min,max=+input.max
+ d[section][key]=clamp(value,min,max);if(section==='aurora')d.aurora.style='custom';d.enabled=true
+ let out=input.closest('.soundSlider')?.querySelector('output');if(out)out.textContent=Math.round(+value)+(input.dataset.unit||'');paint(input)
+ let b=$('soundToggle');if(b){b.className='primary';b.innerHTML=icon('eq')+'Sound processing: On'}
+ applySound();player()
+}
+function setSoundBand(section,index,value,input){
+ const d=ensureSound(),min=+input.min,max=+input.max
+ d[section].eq[index]=clamp(value,min,max);if(section==='aurora')d.aurora.style='custom';d.enabled=true
+ let out=input.closest('.soundSlider')?.querySelector('output');if(out)out.textContent=Math.round(+value)+' dB';paint(input)
+ let b=$('soundToggle');if(b){b.className='primary';b.innerHTML=icon('eq')+'Sound processing: On'}
+ applySound();player()
+}
 function quality(){
  let q=S.quality||'lossless',selected=effectiveQuality(),h='<div id=qualityDialog>'
  if(remote.quality)h+=qualityNow()
@@ -118,10 +245,12 @@ function quality(){
   }
   h+=downloadProgressHtml()
  }else if(Object.keys(downloads).length)h+=downloadProgressHtml()
- h+='<h3>Local music</h3><p>The five-band equalizer processes local WebView playback only. Apple Music, downloaded ALAC, and bit-perfect output bypass it.</p>'+btn('eq','Equalizer','sound()','secondary','Equalizer')
+ h+=soundPanel()
+ h+='<h3>Local files</h3><p>Local tracks use the Web Audio path. Apple Music and downloaded ALAC use the native DSP path; bit-perfect exclusive playback bypasses both.</p>'
  h+='<p class="by">Apple decides which rendition is available. A Hi-Res request can fall back; playback and every download display the actual delivered format. DRM-protected audio is decrypted into app data for this PC only; respect Apple\'s terms.</p></div>'
- modal('Audio quality',h);$('modal').dataset.kind='quality'
+ modal('Sound & quality',h);$('modal').dataset.kind='quality'
 }
+function sound(){quality()}
 function chooseQuality(q){
  if((q=='lossless'||q=='hires')&&!native.signedIn){note('Sign in to native FairPlay for lossless playback.');nativeSignIn();return}
  S.quality=q;save();quality();player()
@@ -175,15 +304,20 @@ async function syncAM(){
   if(session!=sid)return
   for(let t of db.values())if(t.apple)t.inLibrary=false
   amSongs=importAM(songs,true);amLists=lists
+  if(amListIndex>=amLists.length)amListIndex=-1
+  saveAppleCache()
   progress='';note('Synced '+amSongs.length+' songs and '+lists.length+' playlists')
  }catch(e){if(sid==session){progress='Sync failed · try again';note(e.message)}}
- if(sid==session)render()
+  if(sid==session){
+   if(!current&&S.idx>=0&&db.has(S.queue[S.idx]))load(S.idx,false)
+   else{render();player()}
+  }
 }
 async function openAM(i){
  const l=amLists[i];note('Loading playlist…')
  try{
   let rows=await pages('/v1/me/library/playlists/'+encodeURIComponent(l.id)+'/tracks?limit=100')
-  results=importAM(rows);cloudTitle=l.attributes.name;go('amresults');note(results.length+' songs')
+  results=importAM(rows);amListIndex=i;cloudTitle=l.attributes.name;go('amresults');note(results.length+' songs')
  }catch(e){note(e.message)}
 }
 async function searchAM(q){
@@ -191,7 +325,7 @@ async function searchAM(q){
  try{
   if(!storefront)storefront=(await getApple('/v1/me/storefront')).data[0].id
   let r=await getApple('/v1/catalog/'+storefront+'/search?types=songs&limit=25&term='+encodeURIComponent(q))
-  results=importAM(r.results.songs?.data||[]);cloudTitle='Search · '+q;go('amresults')
+  results=importAM(r.results.songs?.data||[]);amListIndex=-1;cloudTitle='Search · '+q;go('amresults')
  }catch(e){note(e.message)}
 }
 function cloudEvent(m){
@@ -203,7 +337,7 @@ function cloudEvent(m){
   case 'connected':connected=configured=true;go('apple');syncAM();return
   case 'disconnected':
   case 'authExpired':{
-   serial++;session++;connected=configured=false;progress=storefront='';amSongs=[];amLists=[];results=[]
+   serial++;session++;connected=configured=false;progress=storefront='';amSongs=[];amLists=[];amListIndex=-1;results=[]
    let t=track();if(t&&!t.nativeLocal){serial++;am('stop');remote.paused=true;remote.quality=null;current='';S.idx=-1;a.removeAttribute('src');a.load()}
    for(let [id,t] of db)if(t.apple)db.delete(id)
    S.idx=S.queue.slice(0,S.idx+1).filter(id=>db.has(id)).length-1
@@ -248,7 +382,7 @@ async function cloudPlay(){
  if(t.nativeLocal){
   remote={paused:true,currentTime:0,duration:t.seconds||0,quality:null}
   let bp=wantsBitPerfect(t)
-  am('playfile',{serial:String(n),id:t.id,volume:String(bp?1:(a.muted?0:a.volume)),device:S.device||'',bitPerfect:bp});return
+  am('playfile',{serial:String(n),id:t.id,volume:String(bp?1:(a.muted?0:a.volume)),device:S.device||'',bitPerfect:bp,dsp:dspConfig()});return
  }
  if(!connected)return go('apple')
  if(!t.song)await resolveCatalog(t)
@@ -258,7 +392,7 @@ async function cloudPlay(){
  if(!native.signedIn){note('Sign in to native FairPlay to play Apple Music.');nativeSignIn();return}
  remote={paused:true,currentTime:0,duration:t.seconds||0,quality:null}
  let bp=wantsBitPerfect(t)
- am('play',{serial:String(n),song:String(t.song),quality:effectiveQuality(),device:S.device||'',bitPerfect:bp,volume:String(bp?1:(a.muted?0:a.volume))})
+ am('play',{serial:String(n),song:String(t.song),quality:effectiveQuality(),device:S.device||'',bitPerfect:bp,volume:String(bp?1:(a.muted?0:a.volume)),dsp:dspConfig()})
 }
 function seekTo(t){if(isAM())am('seek',{seconds:String(t)});else a.currentTime=t}
 function cloudVolume(){

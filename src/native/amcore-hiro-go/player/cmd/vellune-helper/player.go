@@ -38,11 +38,12 @@ func (s *eventSink) write(event string, fields map[string]any) {
 }
 
 type playerCommand struct {
-	Cmd     string   `json:"cmd"`
-	Serial  string   `json:"serial"`
-	Song    string   `json:"song"`
-	Seconds float64  `json:"seconds"`
-	Volume  *float64 `json:"volume"`
+	Cmd     string          `json:"cmd"`
+	Serial  string          `json:"serial"`
+	Song    string          `json:"song"`
+	Seconds float64         `json:"seconds"`
+	Volume  *float64        `json:"volume"`
+	DSP     json.RawMessage `json:"dsp"`
 }
 
 func readPlayerCommands(ctx context.Context) <-chan playerCommand {
@@ -254,6 +255,11 @@ func cmdPlayer(ctx context.Context, args []string) error {
 	if err := configureNativeOutput(ctx, engine, *device, *bitPerfect); err != nil {
 		return errors.New(playerErrorText(err))
 	}
+	if !*bitPerfect {
+		if err := applyVelluneDSP(engine, []byte(os.Getenv("VELLUNE_DSP"))); err != nil {
+			return err
+		}
+	}
 
 	sink := &eventSink{enc: json.NewEncoder(os.Stdout)}
 	sink.write("ready", map[string]any{"quality": *quality, "device": *device, "bitPerfect": *bitPerfect})
@@ -337,6 +343,11 @@ func cmdPlayer(ctx context.Context, args []string) error {
 				return true
 			}
 			engine.SetVolume(clampedVolume(*cmd.Volume))
+		case "dsp":
+			if err := applyVelluneDSP(engine, cmd.DSP); err != nil {
+				serial, _ := state.get()
+				sink.write("error", map[string]any{"serial": serial, "message": "Sound processing settings could not be applied"})
+			}
 		case "stop":
 			p.Stop()
 			serial, _ := state.get()
@@ -384,6 +395,11 @@ func cmdPlayFile(ctx context.Context, args []string) error {
 	defer h.Close()
 	if err := configureNativeOutput(ctx, engine, *device, *bitPerfect); err != nil {
 		return errors.New(playerErrorText(err))
+	}
+	if !*bitPerfect {
+		if err := applyVelluneDSP(engine, []byte(os.Getenv("VELLUNE_DSP"))); err != nil {
+			return err
+		}
 	}
 	if _, err := engine.Activate(h, player.ActivationRequest{}); err != nil {
 		return errors.New(playerErrorText(err))
@@ -468,6 +484,10 @@ func cmdPlayFile(ctx context.Context, args []string) error {
 				return true
 			}
 			engine.SetVolume(clampedVolume(*cmd.Volume))
+		case "dsp":
+			if err := applyVelluneDSP(engine, cmd.DSP); err != nil {
+				sink.write("error", map[string]any{"serial": "local", "message": "Sound processing settings could not be applied"})
+			}
 		case "stop":
 			infoMu.Lock()
 			engine.Stop()
