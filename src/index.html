@@ -14,10 +14,19 @@ button:disabled{opacity:.45;cursor:default}.progress{height:4px;background:#3c39
 #modal[data-kind=nowPlaying] .time{margin-top:0}
 @media(max-width:1020px){body{grid-template-columns:180px 1fr}header,#view{padding-left:20px;padding-right:20px}footer{padding:0 12px;grid-template-columns:1fr 1.25fr 1fr}#vol{max-width:55px}.controls{gap:6px}#hero{padding:22px}#disc{right:-11%}aside{padding-left:9px;padding-right:9px}kbd{display:none}}
 @media(max-width:650px){#modal .npTop{grid-template-columns:1fr}#modal .npArt{width:min(210px,55vw);margin:0 auto}}
+html{height:100%;overflow:hidden}
+body{height:100vh;overflow:hidden;grid-template-rows:minmax(0,1fr) 94px}
+aside{min-height:0;overflow:hidden}
+aside .spacer{display:none}
+#lists{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;overscroll-behavior:contain}
+main{min-height:0;min-width:0;overflow:hidden}
+header{flex:0 0 auto}
+#view{min-height:0;overscroll-behavior:contain}
+footer{z-index:2}
 </style>
 <aside><div id=brand></div><div id=nav></div><small>Playlists<button id=newlist title="New playlist"></button></small><div id=lists></div><div class=spacer></div><div id=bottom></div></aside>
 <main><header><label id=find><span id=glass></span><input id=q type=search placeholder="Search music · Enter for Apple Music" maxlength=200><kbd>Ctrl K</kbd></label><div class=spacer></div><button id=importer class=secondary></button><button id=sound title="Equalizer"></button></header><section id=view></section></main>
-<footer><div class=left id=now></div><div><div class=controls id=transport></div><div class="line time"><span id=elapsed>0:00</span><input type=range id=seek aria-label=Seek min=0 max=1000 value=0><span id=total>0:00</span></div></div><div class=line id=right><button id=words title="Now playing and lyrics"></button><button id=queue title="Queue"></button><button id=mute title=Mute></button><input id=vol type=range max=100 aria-label=Volume></div></footer>
+<footer><div class=left id=now></div><div><div class=controls id=transport></div><div class="line time"><span id=elapsed>0:00</span><input type=range id=seek aria-label=Seek min=0 max=1000 value=0><span id=total>0:00</span></div></div><div class=line id=right><button id=words title="Now Playing"></button><button id=queue title="Queue"></button><button id=mute title=Mute></button><input id=vol type=range max=100 aria-label=Volume></div></footer>
 <div id=menu hidden></div><dialog id=modal></dialog><div id=toast hidden></div><audio id=audio></audio>
 <script src="/music.js"></script><script>
 const $=id=>document.getElementById(id),host=window.chrome.webview,send=s=>host.postMessage(s),a=$('audio')
@@ -189,10 +198,10 @@ function setup(){
 }
 function randomize(start){for(let i=S.queue.length-1;i>start;i--){let j=start+Math.floor(Math.random()*(i-start+1));[S.queue[i],S.queue[j]]=[S.queue[j],S.queue[i]]}}
 function toggleShuffle(){S.shuffle=!S.shuffle;if(S.shuffle)randomize(S.idx+1);player();render();save()}
-function mix(){S.queue=shown.map(t=>t.id);S.shuffle=true;randomize(0);load(0);if(current&&!$('modal').open)openNowPlaying()}
+function mix(){S.queue=shown.map(t=>t.id);S.shuffle=true;randomize(0);load(0)}
 function playAt(i){
  if(page!='queue'||$('q').value){S.queue=shown.map(t=>t.id);if(S.shuffle){S.queue.unshift(...S.queue.splice(i,1));randomize(1);i=0}}
- load(i);if(current&&!$('modal').open)openNowPlaying()
+ load(i)
 }
 function load(i,play=true){
  if(!db.has(S.queue[i]))return
@@ -204,7 +213,7 @@ function load(i,play=true){
  render();player();save()
 }
 function resume(){if(isAM()){if(!track().song||remote.currentTime>=remote.duration)cloudPlay();else am('resume');return}setup();a.play().catch(e=>{if(e.name!='AbortError')note('Cannot play this file. Check its location or format.')})}
-function toggle(){if(!media().paused){if(isAM())am('pause');else a.pause()}else if(current){resume();if(!$('modal').open)openNowPlaying()}else if(S.queue.length){load(0);if(current&&!$('modal').open)openNowPlaying()}else if(shown.length)playAt(0);else send('folder')}
+function toggle(){if(!media().paused){if(isAM())am('pause');else a.pause()}else if(current)resume();else if(S.queue.length)load(0);else if(shown.length)playAt(0);else send('folder')}
 function next(){if(S.queue.length)load((S.idx+1)%S.queue.length)}
 function previous(){if(media().currentTime>4)seekTo(0);else load(Math.max(0,S.idx-1))}
 a.onended=()=>{if(S.repeat==2){load(S.idx)}else if(S.idx+1<S.queue.length||S.repeat)next();else player()}
@@ -213,10 +222,11 @@ a.onpause=player;a.ontimeupdate=a.ondurationchange=tick
 $('seek').oninput=e=>{if(media().duration)seekTo(media().duration*e.target.value/1000)}
 $('vol').oninput=e=>{if(volumeLocked())return;S.vol=+e.target.value;a.volume=S.vol/100;a.muted=false;cloudVolume();player()};$('vol').onchange=save
 $('mute').onclick=()=>{if(volumeLocked()){note('Bit-perfect output keeps digital volume at 100%. Use your output device volume.');return}a.muted=!a.muted;cloudVolume();player()}
-$('queue').onclick=()=>go('queue');$('words').onclick=lyrics;$('now').onclick=openNowPlaying
+$('queue').onclick=()=>go('queue');$('words').onclick=openNowPlaying;$('now').onclick=openNowPlaying
+$('now').title='Open Now Playing';$('now').tabIndex=0;$('now').setAttribute('role','button');$('now').setAttribute('aria-label','Open Now Playing');$('now').onkeydown=e=>{if(e.key=='Enter'||e.key==' '){e.preventDefault();e.stopPropagation();openNowPlaying()}}
 $('sound').onclick=sound;$('newlist').onclick=()=>editList()
 $('brand').innerHTML='<img width=36 height=36 src=/icon.png alt>Vellune';$('glass').innerHTML=icon('search')
-for(let [id,i] of [['sound','eq'],['newlist','plus'],['words','lyrics'],['queue','list']])$(id).innerHTML=icon(i)
+for(let [id,i] of [['sound','eq'],['newlist','plus'],['words','wave'],['queue','list']])$(id).innerHTML=icon(i)
 $('importer').innerHTML=icon('plus')+'Add music'
 $('importer').onclick=e=>popup(e,[['Add folder',()=>send('folder')],['Add files',()=>send('files')]])
 $('bottom').innerHTML=btn('eq','Sound & quality',"quality()",'','Sound & quality')

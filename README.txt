@@ -1,4 +1,4 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.6.0    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.6.1    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and the DLLs next to it. This build uses .NET Framework
@@ -60,13 +60,18 @@ are restored immediately; Vellune then validates the web session and refreshes
 the library in the background. Queue and library metadata contain no audio.
 Disconnect removes the cached Apple metadata as well as the web session.
 
-Starting a track from a list opens the dedicated Now Playing screen with large
-artwork, title, artist, album, seek and transport controls, the delivered
-quality and the active sound engine. The footer player remains visible when the
-screen is closed. Click the track pane at bottom left to reopen Now Playing.
-Automatic next-track changes update an open Now Playing screen without reopening
-it after you close it. Apple tracks that are not downloaded still need the web
-session and native FairPlay sign-in to play.
+The bottom music player always shows the current track and stays visible while
+you browse. Click the track pane at bottom left or the Now Playing button beside
+the queue to open the dedicated player screen with large artwork, title, artist,
+album, seek and transport controls, the delivered quality and the active sound
+engine. Starting a track does not take over the library. Automatic next-track
+changes update the bottom player and any open Now Playing screen. Apple tracks
+that are not downloaded still need the web session and native FairPlay sign-in
+to play.
+
+The window uses a fixed app shell. The header, sidebar navigation and bottom
+music player stay visible. Only the main page/playlist song list and the
+Playlists list on the left scroll independently.
 
 FAIRPLAY SIGN-IN
 Lossless playback and downloads need a separate native FairPlay sign-in. On the
@@ -153,14 +158,14 @@ imported files depends on WebView2 and Windows codecs; use unprotected files.
 Downloaded Apple ALAC tracks use the native path described above instead.
 
 Click a song to play. Right-click for playlist, queue, and Apple download
-actions. Use the plus next to Playlists to create a list. Click the title at
-bottom left for Now Playing. The lyrics button beside the queue shows lyrics for
-local files or playback details for Apple tracks. Put a matching UTF-8 LRC file
-beside the track before import (for example Track.lrc beside Track.flac).
-Embedded plain lyrics are also read. Click the sliders at top right (or Sound &
-quality in the sidebar) for streaming quality, output and the Classic/Aurora
-sound engines. The queue icon is by the volume control. Minimize to keep
-playing. Closing the window stops Vellune and its audio helpers.
+actions. Use the plus next to Playlists to create a list. Click the track pane at
+bottom left or the Now Playing button beside the queue for the full player.
+Lyrics and playback details are available inside that screen. Put a matching
+UTF-8 LRC file beside the track before import (for example Track.lrc beside
+Track.flac). Embedded plain lyrics are also read. Click the sliders at top right
+(or Sound & quality in the sidebar) for streaming quality, output and the
+Classic/Aurora sound engines. The queue icon is by the volume control. Minimize
+to keep playing. Closing the window stops Vellune and its audio helpers.
 
 Space toggles playback. Ctrl + Left / Right skips tracks. Ctrl + K searches.
 Settings, file references, artwork and web profile are under the active data
