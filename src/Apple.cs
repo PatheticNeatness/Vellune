@@ -9,7 +9,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
+using System.Text.Json;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -54,7 +54,7 @@ partial class Vellune {
    try{
     if(!File.Exists(AppleWebSessionPath))return null;
     byte[] raw=ProtectedData.Unprotect(File.ReadAllBytes(AppleWebSessionPath),null,DataProtectionScope.CurrentUser);
-    var data=json.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(raw));
+    var data=ParseJsonDict(Encoding.UTF8.GetString(raw));
     string media=Str(data,"mediaUserToken"),developer=Str(data,"developerToken");
     if(media.Length==0)return null;
     long savedAt=(long)Num(data,"savedAt",0);
@@ -68,7 +68,7 @@ partial class Vellune {
  }
  void SaveAppleWebSessionLocked(AppleWebSession session){
   if(session.SavedAt<=0)session.SavedAt=UnixMsNow();
-  string raw=json.Serialize(new{mediaUserToken=session.MediaUserToken,developerToken=session.DeveloperToken,savedAt=session.SavedAt});
+  string raw=ToJson(new{mediaUserToken=session.MediaUserToken,developerToken=session.DeveloperToken,savedAt=session.SavedAt});
   byte[] blob=ProtectedData.Protect(Encoding.UTF8.GetBytes(raw),null,DataProtectionScope.CurrentUser);
   string temp=AppleWebSessionPath+".tmp";
   File.WriteAllBytes(temp,blob);
@@ -106,7 +106,7 @@ partial class Vellune {
   try{
    using(var p=new Process{StartInfo=NativeStartInfo("webget",true)}){
     p.Start();
-    string input=json.Serialize(new{path=path,mediaUserToken=session.MediaUserToken,developerToken=session.DeveloperToken});
+    string input=ToJson(new{path=path,mediaUserToken=session.MediaUserToken,developerToken=session.DeveloperToken});
     p.StandardInput.Write(input);p.StandardInput.Close();
     Task<string> outTask=p.StandardOutput.ReadToEndAsync(),errTask=p.StandardError.ReadToEndAsync();
     bool exited=await Task.Run(()=>p.WaitForExit(50000));
@@ -114,13 +114,19 @@ partial class Vellune {
     string stdout=await outTask,stderr=await errTask;
     if(!exited){reply.Error="Apple Music request timed out.";return reply;}
     try{
-     var data=json.Deserialize<Dictionary<string,object>>(stdout);
-     if(data!=null){
-      object body;
-      if(data.TryGetValue("body",out body)&&body!=null)reply.Body=json.Serialize(body);
-      reply.Error=Str(data,"error");
-      reply.Status=(int)Num(data,"status");
-      reply.DeveloperToken=Str(data,"developerToken");
+     using(var doc=JsonDocument.Parse(stdout)){
+      var rootEl=doc.RootElement;
+      if(rootEl.ValueKind==JsonValueKind.Object){
+       JsonElement bodyEl;
+       if(rootEl.TryGetProperty("body",out bodyEl)&&bodyEl.ValueKind!=JsonValueKind.Null&&bodyEl.ValueKind!=JsonValueKind.Undefined)
+        reply.Body=bodyEl.GetRawText();
+       JsonElement errEl;
+       if(rootEl.TryGetProperty("error",out errEl)&&errEl.ValueKind==JsonValueKind.String)reply.Error=errEl.GetString()??"";
+       JsonElement stEl;
+       if(rootEl.TryGetProperty("status",out stEl)&&stEl.ValueKind==JsonValueKind.Number)reply.Status=stEl.GetInt32();
+       JsonElement dtEl;
+       if(rootEl.TryGetProperty("developerToken",out dtEl)&&dtEl.ValueKind==JsonValueKind.String)reply.DeveloperToken=dtEl.GetString()??"";
+      }
      }
     }catch{reply.Error="Could not read the Apple Music response.";}
     if(reply.Error.Length==0&&reply.Body.Length==0)reply.Error=p.ExitCode==0?"Apple Music returned an empty response.":SafeError(stderr,p.ExitCode);
@@ -131,7 +137,7 @@ partial class Vellune {
  }
  string ParseStorefrontId(string body){
   try{
-   var rootObj=json.Deserialize<Dictionary<string,object>>(body);
+   var rootObj=ParseJsonDict(body);
    object dataObj;
    if(rootObj!=null&&rootObj.TryGetValue("data",out dataObj)){
     var arr=dataObj as object[];
@@ -145,7 +151,7 @@ partial class Vellune {
  }
  bool? ParseSubscriptionActive(string body){
   try{
-   var rootObj=json.Deserialize<Dictionary<string,object>>(body);
+   var rootObj=ParseJsonDict(body);
    object metaObj;
    if(rootObj!=null&&rootObj.TryGetValue("meta",out metaObj)){
     var meta=metaObj as Dictionary<string,object>;
@@ -479,7 +485,7 @@ partial class Vellune {
  }
  string ExtractTtmlFromAppleResponse(string body){
   try{
-   var rootObj=json.Deserialize<Dictionary<string,object>>(body);
+   var rootObj=ParseJsonDict(body);
    object dataObj;
    if(rootObj!=null&&rootObj.TryGetValue("data",out dataObj)){
     var arr=dataObj as object[];
@@ -497,7 +503,6 @@ partial class Vellune {
  }
  async Task<Dictionary<string,object>> FetchFromLrcLibAsync(string title,string artist,string album,double seconds){
   if(String.IsNullOrWhiteSpace(title)||String.IsNullOrWhiteSpace(artist))return null;
-  var serializer=new JavaScriptSerializer(){MaxJsonLength=int.MaxValue};
   try{
    string qs="track_name="+Uri.EscapeDataString(title.Trim())+"&artist_name="+Uri.EscapeDataString(artist.Trim());
    if(!String.IsNullOrWhiteSpace(album)&&!album.Equals("Unknown album",StringComparison.OrdinalIgnoreCase))
@@ -506,7 +511,7 @@ partial class Vellune {
    using(var resp=await sharedHttp.GetAsync("https://lrclib.net/api/get?"+qs)){
     if(resp.IsSuccessStatusCode){
      string text=await resp.Content.ReadAsStringAsync();
-     var d=serializer.Deserialize<Dictionary<string,object>>(text);
+     var d=ParseJsonDict(text);
      if(d!=null&&(!String.IsNullOrWhiteSpace(Str(d,"syncedLyrics"))||!String.IsNullOrWhiteSpace(Str(d,"plainLyrics"))))return d;
     }
    }
@@ -516,7 +521,7 @@ partial class Vellune {
    using(var resp=await sharedHttp.GetAsync("https://lrclib.net/api/search?"+qs)){
     if(resp.IsSuccessStatusCode){
      string text=await resp.Content.ReadAsStringAsync();
-     var arr=serializer.DeserializeObject(text) as object[];
+     var arr=ParseJsonObject(text) as object[];
      if(arr!=null){
       Dictionary<string,object> plainFallback=null;
       foreach(object item in arr){
@@ -545,7 +550,7 @@ partial class Vellune {
   string cachedJson=await Task.Run(()=>ReadCacheEntry(cacheKey));
   if(!String.IsNullOrEmpty(cachedJson)){
    try{
-    var cachedObj=json.Deserialize<Dictionary<string,object>>(cachedJson);
+    var cachedObj=ParseJsonDict(cachedJson);
     if(cachedObj!=null){
      cachedObj["kind"]="lyricsData";
      cachedObj["id"]=reqId;
@@ -613,7 +618,7 @@ partial class Vellune {
     {"isSynced",isSynced},
     {"source",source}
    };
-   string toSave=json.Serialize(payload);
+   string toSave=ToJson(payload);
    await Task.Run(()=>WriteCacheEntry(cacheKey,toSave));
    Send(new{kind="lyricsData",id=reqId,trackKey=trackKey,lines=lines,isSynced=isSynced,source=source,cached=false});
   }else{
@@ -622,7 +627,7 @@ partial class Vellune {
  }
 
  async Task AppleRequest(string request){
-  var m=json.Deserialize<Dictionary<string,object>>(request);
+  var m=ParseJsonDict(request);
   var cmd=Str(m,"cmd");
   if(cmd=="connect"){await StartAppleWebLogin(Flag(m,"forceLogin"));return;}
   if(cmd=="forget"){DisconnectAppleWeb();return;}

@@ -160,7 +160,9 @@ function nav() {
 
   const localListsHtml = S.lists.map((l, i) => {
     const first = l.ids.map(id => db.get(id)).find(Boolean);
-    const thumb = first ? (trackArtSrc(first, 80) ? '<img class="pl-nav-art" src="' + esc(trackArtSrc(first, 80)) + '">' : '<span class="pl-nav-art">' + icon('list') + '</span>') : '<span class="pl-nav-art">' + icon('list') + '</span>';
+    const lSrc = first ? trackArtSrc(first, 80) : '';
+    const lFb = first ? trackArtDirectSrc(first, 80) : '';
+    const thumb = lSrc ? '<img class="pl-nav-art" src="' + esc(lSrc) + '"' + (lFb ? ' data-fb="' + esc(lFb) + '"' : '') + ' data-ic="list" onerror="imgFallback(this)" alt="">' : '<span class="pl-nav-art">' + icon('list') + '</span>';
     return '<button class="pl-nav-btn ' + (page === i ? 'active' : '') + '" title="' + esc(l.name) + '" onclick="go(' + i + ')">' +
       thumb + '<span class="cut">' + esc(l.name) + '</span><span class="pl-nav-meta"><span class="nav-badge">' + l.ids.length + '</span></span></button>';
   }).join('');
@@ -170,7 +172,8 @@ function nav() {
     const cached = amPlaylistCache.get(l.id);
     const artUrl = l.attributes?.artwork?.url || l._art || cached?.artwork || '';
     const thumbSrc = imgUrl(artUrl, 80);
-    const thumb = thumbSrc ? '<img class="pl-nav-art" src="' + esc(thumbSrc) + '">' : '<span class="pl-nav-art">' + icon('list') + '</span>';
+    const thumbFb = directAppleArtUrl(artUrl, 80);
+    const thumb = thumbSrc ? '<img class="pl-nav-art" src="' + esc(thumbSrc) + '"' + (thumbFb ? ' data-fb="' + esc(thumbFb) + '"' : '') + ' data-ic="list" onerror="imgFallback(this)" alt="">' : '<span class="pl-nav-art">' + icon('list') + '</span>';
     const counts = cached ? collectionDownloadCounts(cached.tracks) : null;
     const allSavedFromMeta = !counts && Array.isArray(l._songIds) && l._songIds.length > 0 && l._songIds.every(sid => downloadedBySong.has(String(sid)));
     const isAct = page === 'amPlaylist' && activeDetail && activeDetail.id === l.id;
@@ -219,23 +222,25 @@ function row(t, i, opts = {}) {
 
 function albumCardHtml(alb, onclickExpr) {
   const src = alb.image ? imgUrl(alb.image, 360) : (alb._coverTrack ? '/art/' + alb._coverTrack.id + '?v=' + alb._coverTrack.stamp : '');
+  const fb = alb.image ? directAppleArtUrl(alb.image, 360) : '';
   const isHiRes = Array.isArray(alb.audioTraits) && alb.audioTraits.includes('hi-res-lossless');
   const isLossless = Array.isArray(alb.audioTraits) && alb.audioTraits.includes('lossless');
   const year = alb.releaseDate ? String(alb.releaseDate).slice(0, 4) : '';
   const subParts = [alb.artist, year, alb.trackCount ? alb.trackCount + ' tracks' : (alb._tracks ? alb._tracks + ' tracks' : '')].filter(Boolean);
   return '<div class="group" onclick="' + onclickExpr + '"><div class="group-art-wrap">' +
-    (src ? '<img loading="lazy" class="art" src="' + esc(src) + '" alt="">' : '<div class="art">' + icon('album') + '</div>') +
+    (src ? '<img loading="lazy" class="art" src="' + esc(src) + '"' + (fb ? ' data-fb="' + esc(fb) + '"' : '') + ' data-ic="album" onerror="imgFallback(this)" alt="">' : '<div class="art">' + icon('album') + '</div>') +
     (isHiRes ? '<span class="card-trait hires">Hi-Res</span>' : isLossless ? '<span class="card-trait">Lossless</span>' : '') +
     (alb._dl > 0 ? '<span class="card-badge">' + icon('dlDone') + (alb._dl === alb._tracks ? '' : alb._dl) + '</span>' : '') +
     '</div><b>' + esc(alb.title) + '</b><span class="by">' + esc(subParts.join(' · ')) + '</span></div>';
 }
 function artistCardHtml(ar, onclickExpr) {
   const src = ar.image ? imgUrl(ar.image, 360) : (ar._coverTrack ? '/art/' + ar._coverTrack.id + '?v=' + ar._coverTrack.stamp : '');
+  const fb = ar.image ? directAppleArtUrl(ar.image, 360) : '';
   const subText = ar.trackCount
     ? ar.trackCount + ' song' + (ar.trackCount === 1 ? '' : 's') + (ar.albumCount ? ' · ' + ar.albumCount + ' album' + (ar.albumCount === 1 ? '' : 's') : '')
     : (ar.genres && ar.genres[0] ? ar.genres[0] : 'Artist');
   return '<div class="group artist-card" onclick="' + onclickExpr + '"><div class="group-art-wrap">' +
-    (src ? '<img loading="lazy" class="art" src="' + esc(src) + '" alt="">' : '<div class="art">' + icon('artist') + '</div>') +
+    (src ? '<img loading="lazy" class="art" src="' + esc(src) + '"' + (fb ? ' data-fb="' + esc(fb) + '"' : '') + ' data-ic="artist" onerror="imgFallback(this)" alt="">' : '<div class="art">' + icon('artist') + '</div>') +
     '</div><b>' + esc(ar.name) + '</b><span class="by">' + esc(subText) + '</span></div>';
 }
 function downloadProgressHtml() {
@@ -349,10 +354,11 @@ function render() {
       if (topSongs.length) {
         const first = topSongs[0];
         const firstArt = trackArtSrc(first, 500);
+        const firstArtFb = trackArtDirectSrc(first, 500);
         const dlInfo = getTrackDownloadState(first);
         html += '<div class="home-chart-hero" onclick="playAt(0)">' +
           (firstArt ? '<div class="hch-bg" style="background-image:url(\'' + esc(firstArt) + '\')"></div>' : '') +
-          (firstArt ? '<img class="hch-art" src="' + esc(firstArt) + '" alt="">' : '<div class="hch-art">' + icon('songs') + '</div>') +
+          (firstArt ? '<img class="hch-art" src="' + esc(firstArt) + '"' + (firstArtFb ? ' data-fb="' + esc(firstArtFb) + '"' : '') + ' data-ic="songs" onerror="imgFallback(this)" alt="">' : '<div class="hch-art">' + icon('songs') + '</div>') +
           '<div class="hch-info"><div class="hch-rank">#1 · Top Song in ' + esc(storefrontName(sf)) + '</div>' +
           '<h2 class="cut">' + esc(first.title) + '</h2>' +
           '<div class="muted" style="margin:0"><span class="link-text" onclick="event.stopPropagation();openArtistForTrack(shown[0])">' + esc(first.artist) + '</span>' +
@@ -392,9 +398,8 @@ function render() {
       if (recentRemote.length) {
         html += '<div class="section-head"><h2>Recently Played</h2></div><div class="cards-carousel">' +
           recentRemote.slice(0, 12).map((t, i) => {
-            const art = trackArtSrc(t, 300);
             return '<div class="group" onclick="playHomeList(homeCache.get(effectiveStorefront()).recentlyPlayed,' + i + ')"><div class="group-art-wrap">' +
-              (art ? '<img loading="lazy" class="art" src="' + esc(art) + '" alt="">' : '<div class="art">' + icon('songs') + '</div>') +
+              artHtml(t, 300, 'songs') +
               (getDownloadedTrack(t) ? '<span class="card-badge">' + icon('dlDone') + '</span>' : '') +
               '</div><b>' + esc(t.title) + '</b><span class="by">' + esc(t.artist) + '</span></div>';
           }).join('') + '</div>';
@@ -539,10 +544,11 @@ function render() {
     shown = rows;
     const dlCounts = collectionDownloadCounts(rows);
     const heroArtSrc = imgUrl(d.artwork, 500);
+    const heroArtFb = directAppleArtUrl(d.artwork, 500);
     let html = '<div class="detail-hero">' +
       (heroArtSrc ? '<div class="detail-hero-bg" style="background-image:url(\'' + esc(heroArtSrc) + '\')"></div>' : '') +
       '<div class="detail-hero-scrim"></div>' +
-      (heroArtSrc ? '<img class="hero-art" src="' + esc(heroArtSrc) + '" alt="">' : '<div class="hero-art">' + icon('list') + '</div>') +
+      (heroArtSrc ? '<img class="hero-art" src="' + esc(heroArtSrc) + '"' + (heroArtFb ? ' data-fb="' + esc(heroArtFb) + '"' : '') + ' data-ic="list" onerror="imgFallback(this)" alt="">' : '<div class="hero-art">' + icon('list') + '</div>') +
       '<div class="hero-info"><div class="hero-kind">' + (d.isLibrary ? 'Library Playlist' : 'Apple Music Playlist') + '</div>' +
       '<h1>' + esc(d.name) + '</h1>' +
       (d.description ? '<div class="muted" style="max-width:680px;margin:0">' + esc(d.description) + '</div>' : '') +
@@ -576,6 +582,7 @@ function render() {
     shown = rows;
     const dlCounts = collectionDownloadCounts(rows);
     const heroArtSrc = alb.image ? imgUrl(alb.image, 600) : (rows[0] ? trackArtSrc(rows[0], 600) : '');
+    const heroArtFb = alb.image ? directAppleArtUrl(alb.image, 600) : (rows[0] ? trackArtDirectSrc(rows[0], 600) : '');
     const year = alb.releaseDate ? String(alb.releaseDate).slice(0, 4) : '';
     const traits = Array.isArray(alb.audioTraits) ? alb.audioTraits : [];
     const showCompleteBtn = connected && alb.isLibrary && !d.catalogIds && !alb.isSingle;
@@ -584,7 +591,7 @@ function render() {
     let html = '<div class="detail-hero">' +
       (heroArtSrc ? '<div class="detail-hero-bg" style="background-image:url(\'' + esc(heroArtSrc) + '\')"></div>' : '') +
       '<div class="detail-hero-scrim"></div>' +
-      (heroArtSrc ? '<img class="hero-art" src="' + esc(heroArtSrc) + '" alt="">' : '<div class="hero-art">' + icon('album') + '</div>') +
+      (heroArtSrc ? '<img class="hero-art" src="' + esc(heroArtSrc) + '"' + (heroArtFb ? ' data-fb="' + esc(heroArtFb) + '"' : '') + ' data-ic="album" onerror="imgFallback(this)" alt="">' : '<div class="hero-art">' + icon('album') + '</div>') +
       '<div class="hero-info"><div class="hero-kind">' + (alb.isSingle ? 'Single' : 'Album') + '</div>' +
       '<h1>' + esc(alb.title) + '</h1>' +
       '<div class="hero-sub"><span class="link-text" onclick="openArtistDetail({id:activeDetail.album.artistId||\'\',name:activeDetail.album.artist||\'\'})">' + esc(alb.artist || 'Unknown Artist') + '</span></div>' +
@@ -653,13 +660,14 @@ function render() {
     shown = primaryTracks;
     currentAlbumsList = d.albums || [];
     const heroArtSrc = ar.image ? imgUrl(ar.image, 600) : (primaryTracks[0] ? trackArtSrc(primaryTracks[0], 600) : '');
+    const heroArtFb = ar.image ? directAppleArtUrl(ar.image, 600) : (primaryTracks[0] ? trackArtDirectSrc(primaryTracks[0], 600) : '');
     const metaLine = [ar.genres?.slice(0, 2).join(' · '), ar.origin, ar.bornOrFormed].filter(Boolean).join(' · ');
     const isGrid = ensureUiSettings().artistAlbumsGrid !== false;
 
     let html = '<div class="detail-hero artist-hero">' +
       (heroArtSrc ? '<div class="detail-hero-bg" style="background-image:url(\'' + esc(heroArtSrc) + '\')"></div>' : '') +
       '<div class="detail-hero-scrim"></div>' +
-      (heroArtSrc ? '<img class="hero-art" src="' + esc(heroArtSrc) + '" alt="">' : '<div class="hero-art">' + icon('artist') + '</div>') +
+      (heroArtSrc ? '<img class="hero-art" src="' + esc(heroArtSrc) + '"' + (heroArtFb ? ' data-fb="' + esc(heroArtFb) + '"' : '') + ' data-ic="artist" onerror="imgFallback(this)" alt="">' : '<div class="hero-art">' + icon('artist') + '</div>') +
       '<div class="hero-info"><div class="hero-kind">Artist</div><h1>' + esc(ar.name) + '</h1>' +
       (metaLine ? '<div class="hero-meta"><span>' + esc(metaLine) + '</span></div>' : '') +
       '<div class="hero-actions">' +
@@ -1568,9 +1576,14 @@ function refreshNowPlaying() {
 function player() {
   const t = track();
   updateArtworkPaletteForTrack(t);
+  const showQ = t && (t.apple || t.nativeLocal);
+  const qSub = showQ
+    ? '<button class="mini-q-inline" title="Audio Quality & Signal Path" onclick="event.stopPropagation();openQualityInspector()">' +
+      icon('wave') + '<span>' + esc(qualityBadgeShort()) + '</span></button>'
+    : '';
   $('now').innerHTML = artHtml(t, 160) +
-    '<div class="cut" style="flex:1"><b class="cut">' + esc(t?.title || 'Nothing playing') + '</b>' +
-    '<span class="by cut">' + esc(t?.artist || 'Choose a song to play') + '</span></div>' +
+    '<div class="now-meta"><b class="cut">' + esc(t?.title || 'Nothing playing') + '</b>' +
+    '<span class="by cut">' + esc(t?.artist || 'Choose a song to play') + '</span>' + qSub + '</div>' +
     (t ? btn('heart', 'Favorite', 'event.stopPropagation();favorite(current)', S.fav.includes(current) ? 'on' : '') : '');
 
   const playing = !media().paused;
@@ -1586,14 +1599,6 @@ function player() {
   $('vol').disabled = locked;
   $('vol').value = locked ? 100 : S.vol;
   paint($('vol'));
-
-  const mq = $('miniQuality');
-  if (t && (t.apple || t.nativeLocal)) {
-    mq.hidden = false;
-    mq.innerHTML = icon('wave') + '<span>' + esc(qualityBadgeShort()) + '</span>';
-  } else {
-    mq.hidden = true;
-  }
 
   tick();
   refreshNowPlaying();
@@ -1771,7 +1776,6 @@ $('navFwd').onclick = navForward;
 $('queue').onclick = () => go('queue');
 $('words').onclick = () => openNowPlaying(false);
 $('lyricsQuick').onclick = () => openNowPlaying(true);
-$('miniQuality').onclick = openQualityInspector;
 $('now').onclick = () => openNowPlaying(false);
 $('now').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openNowPlaying(false); } };
 $('sound').onclick = () => openSettings('audio');
@@ -1805,7 +1809,7 @@ $('npMoreBtn').onclick = e => {
 };
 
 // Static Icon Initialization
-$('brand').innerHTML = '<img width="32" height="32" src="/icon.png" alt="">Vellune<span class="ver-tag">0.7.2</span>';
+$('brand').innerHTML = '<img width="32" height="32" src="/icon.png" alt="">Vellune<span class="ver-tag">0.8.0</span>';
 $('glass').innerHTML = icon('search');
 $('navBack').innerHTML = icon('back');
 $('navFwd').innerHTML = icon('fwd');
@@ -1868,7 +1872,7 @@ host.addEventListener('message', e => {
   if (m.rows) { m.rows.forEach(t => db.set(t.id, t)); rebuildDownloadIndex(); }
   if (m.kind === 'init') {
     configured = !!m.configured;
-    appInfo.version = m.version || '0.7.0';
+    appInfo.version = m.version || '0.8.0';
     appInfo.downloadDir = m.downloadDir || '';
     appInfo.defaultDownloadDir = m.defaultDownloadDir || '';
     appInfo.dataDir = m.dataDir || '';
@@ -1923,23 +1927,24 @@ async function selfTest() {
   a.currentTime = 2.2;
   favorite(current);
   // Seed rich fixture tracks + downloaded ALAC track + album + artist to test all screens
+  const sampleArt = 'https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/e8/43/5f/e8435ffa-b6b9-b171-40ab-4ff3959ab661/886443919266.jpg/{w}x{h}{c}.{f}';
   amSongs = importAM([
-    { type: 'library-songs', id: 'i.t1', attributes: { name: 'Midnight City', artistName: 'M83', albumName: "Hurry Up, We're Dreaming", durationInMillis: 243000, trackNumber: 2, contentRating: 'explicit', playParams: { catalogId: '1001' } } },
-    { type: 'library-songs', id: 'i.t2', attributes: { name: 'Instant Crush', artistName: 'Daft Punk', albumName: 'Random Access Memories', durationInMillis: 337000, trackNumber: 5, playParams: { catalogId: '1002' } } },
-    { type: 'library-songs', id: 'i.t3', attributes: { name: 'Starboy', artistName: 'The Weeknd', albumName: 'Starboy', durationInMillis: 230000, trackNumber: 1, playParams: { catalogId: '1003' } } }
+    { type: 'library-songs', id: 'i.t1', attributes: { name: 'Midnight City', artistName: 'M83', albumName: "Hurry Up, We're Dreaming", durationInMillis: 243000, trackNumber: 2, contentRating: 'explicit', artwork: { url: sampleArt }, playParams: { catalogId: '1001' } } },
+    { type: 'library-songs', id: 'i.t2', attributes: { name: 'Instant Crush', artistName: 'Daft Punk', albumName: 'Random Access Memories', durationInMillis: 337000, trackNumber: 5, artwork: { url: sampleArt }, playParams: { catalogId: '1002' } } },
+    { type: 'library-songs', id: 'i.t3', attributes: { name: 'Starboy', artistName: 'The Weeknd', albumName: 'Starboy', durationInMillis: 230000, trackNumber: 1, artwork: { url: sampleArt }, playParams: { catalogId: '1003' } } }
   ], true);
-  db.set('dl_1001', { id: 'dl_1001', nativeLocal: true, song: '1001', title: 'Midnight City', artist: 'M83', album: "Hurry Up, We're Dreaming", seconds: 243, codec: 'ALAC', actualQuality: 'hires', sampleRate: 96000, bitDepth: 24, bytes: 78500000 });
-  db.set('dl_1002', { id: 'dl_1002', nativeLocal: true, song: '1002', title: 'Instant Crush', artist: 'Daft Punk', album: 'Random Access Memories', seconds: 337, codec: 'ALAC', actualQuality: 'lossless', sampleRate: 44100, bitDepth: 16, bytes: 39200000 });
+  db.set('dl_1001', { id: 'dl_1001', nativeLocal: true, song: '1001', title: 'Midnight City', artist: 'M83', album: "Hurry Up, We're Dreaming", seconds: 243, image: sizeAppleArtUrl(sampleArt, 300), codec: 'ALAC', actualQuality: 'hires', sampleRate: 96000, bitDepth: 24, bytes: 78500000 });
+  db.set('dl_1002', { id: 'dl_1002', nativeLocal: true, song: '1002', title: 'Instant Crush', artist: 'Daft Punk', album: 'Random Access Memories', seconds: 337, image: sizeAppleArtUrl(sampleArt, 300), codec: 'ALAC', actualQuality: 'lossless', sampleRate: 44100, bitDepth: 16, bytes: 39200000 });
   rebuildDownloadIndex();
   native.available = true; native.loading = false; native.signedIn = true; native.name = 'demo@icloud.com'; native.region = 'US';
   connected = true; configured = true; accountInfo.signedIn = true; accountInfo.verified = true; accountInfo.storefront = 'us'; accountInfo.subscriptionActive = true; accountInfo.savedAt = Date.now();
   amLibrarySyncedAt = Date.now();
   amAlbums = [
-    { id: 'l.alb1', catalogId: '501', isLibrary: true, title: "Hurry Up, We're Dreaming", artist: 'M83', artistId: '901', releaseDate: '2011-10-18', trackCount: 22, genre: 'Electronic', recordLabel: 'Mute', copyright: '℗ 2011 M83 Recording Inc.', audioTraits: ['hi-res-lossless', 'lossless'] },
-    { id: 'l.alb2', catalogId: '502', isLibrary: true, title: 'Random Access Memories', artist: 'Daft Punk', artistId: '902', releaseDate: '2013-05-17', trackCount: 13, genre: 'Electronic', recordLabel: 'Columbia', audioTraits: ['lossless', 'atmos'] }
+    { id: 'l.alb1', catalogId: '501', isLibrary: true, title: "Hurry Up, We're Dreaming", artist: 'M83', artistId: '901', releaseDate: '2011-10-18', trackCount: 22, genre: 'Electronic', recordLabel: 'Mute', copyright: '℗ 2011 M83 Recording Inc.', audioTraits: ['hi-res-lossless', 'lossless'], image: sizeAppleArtUrl(sampleArt, 400) },
+    { id: 'l.alb2', catalogId: '502', isLibrary: true, title: 'Random Access Memories', artist: 'Daft Punk', artistId: '902', releaseDate: '2013-05-17', trackCount: 13, genre: 'Electronic', recordLabel: 'Columbia', audioTraits: ['lossless', 'atmos'], image: sizeAppleArtUrl(sampleArt, 400) }
   ];
-  amLists = [{ id: 'p.example', attributes: { name: 'Late Night Synth' }, _count: 2, _songIds: ['1001', '1002'] }];
-  amPlaylistCache.set('p.example', { id: 'p.example', name: 'Late Night Synth', tracks: [db.get('am_i.t1'), db.get('am_i.t2')], syncedAt: Date.now() });
+  amLists = [{ id: 'p.example', attributes: { name: 'Late Night Synth', artwork: { url: sampleArt } }, _count: 2, _songIds: ['1001', '1002'] }];
+  amPlaylistCache.set('p.example', { id: 'p.example', name: 'Late Night Synth', artwork: sampleArt, tracks: [db.get('am_i.t1'), db.get('am_i.t2')], syncedAt: Date.now() });
 
   // Seed Home cache with personalized Listen Now shelf, Top Chart hero, Top Songs & Albums
   homeCache.set('us', {
@@ -1951,12 +1956,12 @@ async function selfTest() {
       items: [
         { kind: 'album', album: amAlbums[0] },
         { kind: 'album', album: amAlbums[1] },
-        { kind: 'playlist', playlist: { id: 'p.example', isLibrary: true, attributes: { name: 'Late Night Synth', curatorName: 'Your Library' } } }
+        { kind: 'playlist', playlist: { id: 'p.example', isLibrary: true, attributes: { name: 'Late Night Synth', curatorName: 'Your Library', artwork: { url: sampleArt } } } }
       ]
     }],
     topSongs: [db.get('am_i.t1'), db.get('am_i.t2'), db.get('am_i.t3')],
     topAlbums: amAlbums,
-    topPlaylists: [{ id: 'pl.chart1', isLibrary: false, attributes: { name: "Today's Hits", curatorName: 'Apple Music' } }],
+    topPlaylists: [{ id: 'pl.chart1', isLibrary: false, attributes: { name: "Today's Hits", curatorName: 'Apple Music', artwork: { url: sampleArt } } }],
     recentlyPlayed: [db.get('am_i.t2'), db.get('am_i.t3')]
   });
   // Add extra playlists to test unified left-sidebar scroll
@@ -1967,7 +1972,9 @@ async function selfTest() {
   // 0) Screenshot Apple Music Home page + floating mini-player + Home button at top
   go('home');
   $('toast').hidden = true;
-  await wait(320);
+  await wait(1200);
+  const loadedImgs = [...document.querySelectorAll('#view img')].filter(im => im.complete && im.naturalWidth > 0).length;
+  send('test:art_loaded ' + loadedImgs);
   send('test:shot:shot_home');
   await wait(120);
 

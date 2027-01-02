@@ -1,6 +1,11 @@
 .packages/
+src/bin/
+src/obj/
 *.dll
 *.exe
+*.pdb
+*.deps.json
+*.runtimeconfig.json
 empty/
 test/
 *.bin

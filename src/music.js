@@ -156,7 +156,7 @@ let S = {
 };
 let db = new Map();
 let downloadedBySong = new Map();
-let appInfo = { version: '0.7.2', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
+let appInfo = { version: '0.8.0', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
 let accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
 let cacheStatsData = null;
 
@@ -284,22 +284,64 @@ async function runWithConcurrency(items, limitCount, worker) {
 }
 
 // ---- Artwork Proxy (Same-Origin + On-Disk Cache for Instant Load & Canvas Color Extraction) ----
+function isAllowedAppleArtUrl(url) {
+  return /^https:\/\/(?:[\w.-]+\.)?(?:mzstatic|apple|cdn-apple|icloud|icloud-content)\.com\//i.test(String(url || ''));
+}
 function sizeAppleArtUrl(raw, size = 300) {
   if (!raw) return '';
-  let url = String(raw).replace(/\{w\}/g, String(size)).replace(/\{h\}/g, String(size));
-  // Upgrade existing mzstatic /256x256bb.jpg dimensions when larger art is requested
-  if (size > 300 && /^https:\/\/[\w.-]+\.mzstatic\.com\//i.test(url)) {
-    url = url.replace(/\/\d+x\d+([a-z]{0,4})\.(jpg|jpeg|png|webp)(\?.*)?$/i, '/' + size + 'x' + size + '$1.$2$3');
+  let url = String(raw).trim();
+  if (!url) return '';
+  if (url.startsWith('/art/') || url.startsWith('/img?')) return url;
+  if (url.startsWith('//')) url = 'https:' + url;
+  else if (/^http:\/\//i.test(url)) url = 'https://' + url.slice(7);
+  url = url
+    .replace(/\{w\}/gi, String(size))
+    .replace(/\{h\}/gi, String(size))
+    .replace(/\{c\}/gi, 'bb')
+    .replace(/\{f\}/gi, 'jpg');
+  const thumbIdx = url.toLowerCase().indexOf('/image/thumb/');
+  if (thumbIdx >= 0) {
+    const qIdx = url.search(/[?#]/);
+    const pathPart = qIdx >= 0 ? url.slice(0, qIdx) : url;
+    const suffixPart = qIdx >= 0 ? url.slice(qIdx) : '';
+    url = pathPart.replace(/\/\d+x\d+([^/?#]*)$/, '/' + size + 'x' + size + '$1') + suffixPart;
   }
   return url;
+}
+function directAppleArtUrl(raw, size = 300) {
+  if (!raw) return '';
+  const sized = sizeAppleArtUrl(raw, size);
+  return isAllowedAppleArtUrl(sized) ? sized : '';
 }
 function imgUrl(raw, size = 300) {
   if (!raw) return '';
   if (raw.startsWith('/art/') || raw.startsWith('/img?')) return raw;
   const sized = sizeAppleArtUrl(raw, size);
-  if (/^https:\/\/[\w.-]+\.mzstatic\.com\//i.test(sized)) {
+  if (isAllowedAppleArtUrl(sized)) {
     return '/img?u=' + encodeURIComponent(sized);
   }
+  return '';
+}
+function imgFallback(el) {
+  if (!el) return;
+  const fb = el.dataset && el.dataset.fb;
+  if (fb && el.dataset.triedFb !== '1') {
+    el.dataset.triedFb = '1';
+    el.src = fb;
+    return;
+  }
+  el.onerror = null;
+  const fallbackIcon = (el.dataset && el.dataset.ic) || 'songs';
+  const wrap = document.createElement('div');
+  wrap.className = el.className || 'art';
+  wrap.innerHTML = icon(fallbackIcon);
+  el.replaceWith(wrap);
+}
+function trackArtDirectSrc(t, size = 300) {
+  if (!t) return '';
+  if (t.image) return directAppleArtUrl(t.image, size);
+  const dl = t.song ? downloadedBySong.get(String(t.song)) : null;
+  if (dl && dl.image) return directAppleArtUrl(dl.image, size);
   return '';
 }
 function trackArtSrc(t, size = 300) {
@@ -312,15 +354,15 @@ function trackArtSrc(t, size = 300) {
 }
 function artHtml(t, size = 300, fallbackIcon = 'songs') {
   const src = trackArtSrc(t, size);
-  return src
-    ? '<img loading="lazy" class="art" src="' + esc(src) + '" alt="">'
-    : '<div class="art">' + icon(fallbackIcon) + '</div>';
+  if (!src) return '<div class="art">' + icon(fallbackIcon) + '</div>';
+  const fb = trackArtDirectSrc(t, size);
+  return '<img loading="lazy" class="art" src="' + esc(src) + '"' + (fb ? ' data-fb="' + esc(fb) + '"' : '') + ' data-ic="' + esc(fallbackIcon) + '" onerror="imgFallback(this)" alt="">';
 }
 function rawArtHtml(url, size = 300, fallbackIcon = 'album') {
   const src = imgUrl(url, size);
-  return src
-    ? '<img loading="lazy" class="art" src="' + esc(src) + '" alt="">'
-    : '<div class="art">' + icon(fallbackIcon) + '</div>';
+  if (!src) return '<div class="art">' + icon(fallbackIcon) + '</div>';
+  const fb = directAppleArtUrl(url, size);
+  return '<img loading="lazy" class="art" src="' + esc(src) + '"' + (fb ? ' data-fb="' + esc(fb) + '"' : '') + ' data-ic="' + esc(fallbackIcon) + '" onerror="imgFallback(this)" alt="">';
 }
 
 // ---- Download Index & Indicators (Requirement #2) ----
@@ -627,7 +669,7 @@ function normalizeAppleTrack(item, library = false) {
   const existing = db.get(id);
   const rawArt = x.artwork?.url || cx.artwork?.url || existing?.image || '';
   let url = rawArt ? sizeAppleArtUrl(rawArt, 300) : '';
-  if (url && !/^https:\/\/[\w.-]+\.mzstatic\.com\//i.test(url)) url = '';
+  if (url && !isAllowedAppleArtUrl(url)) url = '';
   const artistRel = item.relationships?.artists?.data?.[0] || catRel?.relationships?.artists?.data?.[0];
   const albumRel = item.relationships?.albums?.data?.[0] || catRel?.relationships?.albums?.data?.[0];
   const row = {
@@ -666,7 +708,8 @@ function normalizeAppleAlbum(item, isLibrary = false) {
   const cx = catRel?.attributes || {};
   const artistRel = item.relationships?.artists?.data?.[0] || catRel?.relationships?.artists?.data?.[0];
   const rawArt = x.artwork?.url || cx.artwork?.url || '';
-  const url = rawArt && /^https:\/\/[\w.-]+\.mzstatic\.com\//i.test(rawArt) ? sizeAppleArtUrl(rawArt, 400) : '';
+  const sized = rawArt ? sizeAppleArtUrl(rawArt, 400) : '';
+  const url = sized && isAllowedAppleArtUrl(sized) ? sized : '';
   return {
     id: item.id,
     catalogId: isLibrary ? (catRel?.id || x.playParams?.catalogId || '') : item.id,
@@ -691,7 +734,8 @@ function normalizeAppleArtist(item, isLibrary = false) {
   const catRel = item.relationships?.catalog?.data?.[0];
   const cx = catRel?.attributes || {};
   const rawArt = x.artwork?.url || cx.artwork?.url || '';
-  const url = rawArt && /^https:\/\/[\w.-]+\.mzstatic\.com\//i.test(rawArt) ? sizeAppleArtUrl(rawArt, 400) : '';
+  const sized = rawArt ? sizeAppleArtUrl(rawArt, 400) : '';
+  const url = sized && isAllowedAppleArtUrl(sized) ? sized : '';
   return {
     id: isLibrary ? (catRel?.id || item.id) : item.id,
     libraryId: isLibrary ? item.id : '',
@@ -1712,7 +1756,7 @@ function renderSettingsHtml() {
     ['audio', 'eq', 'Audio & Sound Quality', (qualityNames[effectiveQuality()] || 'Lossless') + ' · ' + soundSummary()],
     ['storage', 'folder', 'Downloads & Storage', (cacheStatsData ? cacheStatsData.downloadCount + ' offline · ' + formatBytes(cacheStatsData.downloadBytes) : 'Music\\Vellune & Cache')],
     ['appearance', 'palette', 'Appearance & Player', (S.ui.artworkBackdrop ? 'Artwork mesh' : 'Solid dark') + ' · ' + (S.ui.progressStyle || 'wavy')],
-    ['about', 'info', 'About & Trust', 'Vellune ' + appInfo.version + ' · Windows x64']
+    ['about', 'info', 'About & Trust', 'Vellune ' + appInfo.version + ' · .NET 10 · Windows x64']
   ];
 
   let rail = '<div class="settings-rail">' + cats.map(([id, ic, title, sub]) =>

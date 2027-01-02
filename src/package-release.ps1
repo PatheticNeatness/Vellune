@@ -9,10 +9,7 @@ $version = $match.Groups[1].Value
 $names = @(
     'Vellune.exe',
     'VelluneHelper.exe',
-    'Microsoft.Web.WebView2.Core.dll',
-    'Microsoft.Web.WebView2.WinForms.dll',
     'WebView2Loader.dll',
-    'TagLibSharp.dll',
     'README.txt',
     'README.md',
     'RELEASING.md',
@@ -22,10 +19,22 @@ $names = @(
     'WebView2-NOTICE.txt'
 )
 $paths = @()
+$seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 foreach ($name in $names) {
     $path = Join-Path $root $name
     if (!(Test-Path -LiteralPath $path)) { throw "Missing release file: $path" }
-    $paths += $path
+    if ($seen.Add($path)) { $paths += $path }
+}
+
+# Include any additional native runtime binaries if published with -SelfContained
+$publishDir = Join-Path $PSScriptRoot 'bin\publish-win-x64'
+if (Test-Path -LiteralPath $publishDir) {
+    foreach ($item in (Get-ChildItem -LiteralPath $publishDir -File | Where-Object { $_.Extension -ne '.xml' })) {
+        $rootCopy = Join-Path $root $item.Name
+        if ((Test-Path -LiteralPath $rootCopy) -and $seen.Add($rootCopy)) {
+            $paths += $rootCopy
+        }
+    }
 }
 
 $zip = Join-Path $root ("Vellune-$version-Windows-x64.zip")

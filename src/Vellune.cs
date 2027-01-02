@@ -6,9 +6,11 @@ using System.Drawing;
 using System.Windows.Forms;
 using System.Threading.Tasks;
 using System.Threading;
-using System.Web.Script.Serialization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Net;
 using System.Net.Http;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -25,16 +27,62 @@ class Track {
 }
 partial class Vellune:Form {
  [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int k,ref int v,int len);
- [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
  [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h,int cmd);
  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
  static Mutex appMutex;
  static bool appMutexOwned,appMutexReady;
  static string activeLogPath;
+ static string AppDir {get{return AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);}}
+ static string ExePath {get{return Environment.ProcessPath??Application.ExecutablePath;}}
+ static readonly JsonSerializerOptions JsonOpts=new JsonSerializerOptions{
+  IncludeFields=true,
+  PropertyNameCaseInsensitive=true,
+  NumberHandling=JsonNumberHandling.AllowReadingFromString
+ };
+ static string ToJson(object value){return JsonSerializer.Serialize(value,JsonOpts);}
+ static T FromJson<T>(string raw){return JsonSerializer.Deserialize<T>(raw,JsonOpts);}
+ static object ConvertJsonElement(JsonElement el){
+  switch(el.ValueKind){
+   case JsonValueKind.Object:
+    var dict=new Dictionary<string,object>(StringComparer.Ordinal);
+    foreach(var prop in el.EnumerateObject())dict[prop.Name]=ConvertJsonElement(prop.Value);
+    return dict;
+   case JsonValueKind.Array:
+    var list=new List<object>();
+    foreach(var item in el.EnumerateArray())list.Add(ConvertJsonElement(item));
+    return list.ToArray();
+   case JsonValueKind.String:return el.GetString();
+   case JsonValueKind.True:return true;
+   case JsonValueKind.False:return false;
+   case JsonValueKind.Number:
+    long l;
+    if(el.TryGetInt64(out l))return l;
+    return el.GetDouble();
+   default:return null;
+  }
+ }
+ static object ParseJsonObject(string raw){
+  if(String.IsNullOrWhiteSpace(raw))return null;
+  using(var doc=JsonDocument.Parse(raw))return ConvertJsonElement(doc.RootElement);
+ }
+ static Dictionary<string,object> ParseJsonDict(string raw){
+  return ParseJsonObject(raw) as Dictionary<string,object>;
+ }
  static readonly HttpClient sharedHttp=CreateHttpClient();
  static HttpClient CreateHttpClient(){
-  var c=new HttpClient{Timeout=TimeSpan.FromSeconds(18)};
-  try{c.DefaultRequestHeaders.UserAgent.ParseAdd("Vellune/0.7.0 (https://github.com/PatheticNeatness/Vellune)");}catch{}
+  var handler=new SocketsHttpHandler{
+   AutomaticDecompression=DecompressionMethods.All,
+   AllowAutoRedirect=true,
+   MaxConnectionsPerServer=32,
+   PooledConnectionLifetime=TimeSpan.FromMinutes(10),
+   ConnectTimeout=TimeSpan.FromSeconds(10)
+  };
+  var c=new HttpClient(handler){
+   Timeout=TimeSpan.FromSeconds(18),
+   DefaultRequestVersion=HttpVersion.Version20,
+   DefaultVersionPolicy=HttpVersionPolicy.RequestVersionOrLower
+  };
+  try{c.DefaultRequestHeaders.UserAgent.ParseAdd("Vellune/0.8.0 (https://github.com/PatheticNeatness/Vellune)");}catch{}
   return c;
  }
  [STAThread] static void Main(){
@@ -45,7 +93,9 @@ partial class Vellune:Form {
     try{appMutexOwned=appMutex.WaitOne(0);}catch(AbandonedMutexException){appMutexOwned=true;}
    }catch(Exception ex){LogStartup(ex);}
    if(appMutexReady&&!appMutexOwned){ActivateExistingInstance();return;}
-   SetProcessDPIAware(); Application.EnableVisualStyles();
+   Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+   Application.EnableVisualStyles();
+   Application.SetCompatibleTextRenderingDefault(false);
    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
    Application.ThreadException+=(s,e)=>LogStartup(e.Exception);
    AppDomain.CurrentDomain.UnhandledException+=(s,e)=>LogStartup(e.ExceptionObject as Exception);
@@ -69,7 +119,7 @@ partial class Vellune:Form {
  static bool testingFlag(){return Environment.GetEnvironmentVariable("VELLUNE_SELFTEST")=="1";}
  static void ActivateExistingInstance(){
   try{
-   foreach(var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Application.ExecutablePath))){
+   foreach(var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(ExePath))){
     try{
      IntPtr h=p.MainWindowHandle;
      if(h!=IntPtr.Zero){ShowWindowAsync(h,9);SetForegroundWindow(h);break;}
@@ -122,7 +172,6 @@ partial class Vellune:Form {
  WebView2 home=new WebView2(),apple;
  Panel cloud=new Panel();
  string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SonoraWindows");
- JavaScriptSerializer json=new JavaScriptSerializer(){MaxJsonLength=int.MaxValue};
  Dictionary<string,Track> tracks=new Dictionary<string,Track>();
  readonly object cacheIoLock=new object();
  bool busy,testing=Environment.GetEnvironmentVariable("VELLUNE_SELFTEST")=="1";
@@ -140,12 +189,12 @@ partial class Vellune:Form {
  string LyricsCacheDir {get{return Path.Combine(root,"cache","lyrics");}}
  Vellune(){
   if(testing){
-   root=Path.Combine(Application.StartupPath,Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"?"empty":"test");
+   root=Path.Combine(AppDir,Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"?"empty":"test");
   }else{
    string preferred=Environment.GetEnvironmentVariable("VELLUNE_DATA_DIR");
    if(String.IsNullOrEmpty(preferred))preferred=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SonoraWindows");
    if(!CanWriteDirectory(preferred)){
-    string portable=Path.Combine(Application.StartupPath,"VelluneData");
+    string portable=Path.Combine(AppDir,"VelluneData");
     if(CanWriteDirectory(portable))preferred=portable;
     else{
      string temporary=Path.Combine(Path.GetTempPath(),"VelluneData");
@@ -156,7 +205,7 @@ partial class Vellune:Form {
   }
   Directory.CreateDirectory(root);
   activeLogPath=Path.Combine(root,"crash.log");
-  Text="Vellune"; Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Text="Vellune"; Icon=Icon.ExtractAssociatedIcon(ExePath);
   BackColor=Color.FromArgb(15,14,19); MinimumSize=new Size(880,620); Size=new Size(1280,840);
   using(var g=CreateGraphics()){
    float scale=g.DpiX/96f;
@@ -290,11 +339,13 @@ partial class Vellune:Form {
  }
  static string DetectImageMime(byte[] bytes){
   if(bytes!=null&&bytes.Length>=12){
+   if(bytes[0]==0xFF&&bytes[1]==0xD8&&bytes[2]==0xFF)return "image/jpeg";
    if(bytes[0]==0x89&&bytes[1]==0x50&&bytes[2]==0x4E&&bytes[3]==0x47)return "image/png";
    if(bytes[0]==0x52&&bytes[1]==0x49&&bytes[2]==0x46&&bytes[3]==0x46&&bytes[8]==0x57&&bytes[9]==0x45&&bytes[10]==0x42&&bytes[11]==0x50)return "image/webp";
    if(bytes[0]==0x47&&bytes[1]==0x49&&bytes[2]==0x46)return "image/gif";
+   if(bytes[4]==0x66&&bytes[5]==0x74&&bytes[6]==0x79&&bytes[7]==0x70)return "image/avif";
   }
-  return "image/jpeg";
+  return "";
  }
  static string ParseQueryParam(string query,string key){
   if(String.IsNullOrEmpty(query))return "";
@@ -303,7 +354,7 @@ partial class Vellune:Form {
    int eq=pair.IndexOf('=');
    if(eq<=0)continue;
    if(String.Equals(Uri.UnescapeDataString(pair.Substring(0,eq)),key,StringComparison.OrdinalIgnoreCase)){
-    return Uri.UnescapeDataString(pair.Substring(eq+1).Replace("+"," "));
+    return Uri.UnescapeDataString(pair.Substring(eq+1));
    }
   }
   return "";
@@ -320,11 +371,12 @@ partial class Vellune:Form {
   try{
    if(File.Exists(cacheFile)){
     byte[] cached=File.ReadAllBytes(cacheFile);
-    if(cached.Length>0){
-     string mime=DetectImageMime(cached);
-     e.Response=env.CreateWebResourceResponse(new MemoryStream(cached),200,"OK","Content-Type: "+mime+"\r\nCache-Control: public, max-age=604800");
+    string mime=DetectImageMime(cached);
+    if(cached.Length>0&&mime.Length>0){
+     e.Response=env.CreateWebResourceResponse(new MemoryStream(cached),200,"OK","Content-Type: "+mime+"\r\nContent-Length: "+cached.Length+"\r\nCache-Control: public, max-age=604800\r\nAccess-Control-Allow-Origin: *");
      return;
     }
+    try{File.Delete(cacheFile);}catch{}
    }
   }catch{}
   var deferral=e.GetDeferral();
@@ -332,27 +384,38 @@ partial class Vellune:Form {
    byte[] data=null;
    string mime="image/jpeg";
    try{
-    using(var resp=await sharedHttp.GetAsync(safe)){
-     if(resp.IsSuccessStatusCode){
-      byte[] raw=await resp.Content.ReadAsByteArrayAsync();
-      if(raw!=null&&raw.Length>0&&raw.Length<12*1024*1024){
-       data=raw;
-       mime=DetectImageMime(data);
-       try{
-        Directory.CreateDirectory(ArtCacheDir);
-        string tmp=cacheFile+"."+Guid.NewGuid().ToString("N")+".tmp";
-        File.WriteAllBytes(tmp,data);
-        if(File.Exists(cacheFile))File.Replace(tmp,cacheFile,null);
-        else File.Move(tmp,cacheFile);
-       }catch{}
+    using(var req=new HttpRequestMessage(HttpMethod.Get,safe)){
+     req.Headers.TryAddWithoutValidation("Accept","image/webp,image/png,image/jpeg,image/*,*/*;q=0.8");
+     using(var resp=await sharedHttp.SendAsync(req)){
+      if(resp.IsSuccessStatusCode){
+       byte[] raw=await resp.Content.ReadAsByteArrayAsync();
+       string detected=DetectImageMime(raw);
+       string ct=resp.Content.Headers.ContentType!=null?(resp.Content.Headers.ContentType.MediaType??""):"";
+       if(raw!=null&&raw.Length>0&&raw.Length<12*1024*1024&&(detected.Length>0||ct.StartsWith("image/",StringComparison.OrdinalIgnoreCase))){
+        data=raw;
+        mime=detected.Length>0?detected:(ct.Length>0?ct:"image/jpeg");
+        try{
+         Directory.CreateDirectory(ArtCacheDir);
+         string tmp=cacheFile+"."+Guid.NewGuid().ToString("N")+".tmp";
+         File.WriteAllBytes(tmp,data);
+         if(File.Exists(cacheFile))File.Replace(tmp,cacheFile,null);
+         else File.Move(tmp,cacheFile);
+        }catch{}
+       }else{
+        TestLog("img bad payload ct="+ct+" len="+(raw==null?0:raw.Length)+" "+safe);
+       }
+      }else{
+       TestLog("img http "+(int)resp.StatusCode+" "+safe);
       }
      }
     }
-   }catch{}
+   }catch(Exception ex){
+    TestLog("img err "+ex.GetType().Name+": "+ex.Message);
+   }
    Action finish=()=>{
     try{
      if(data!=null&&data.Length>0&&env!=null){
-      e.Response=env.CreateWebResourceResponse(new MemoryStream(data),200,"OK","Content-Type: "+mime+"\r\nCache-Control: public, max-age=604800");
+      e.Response=env.CreateWebResourceResponse(new MemoryStream(data),200,"OK","Content-Type: "+mime+"\r\nContent-Length: "+data.Length+"\r\nCache-Control: public, max-age=604800\r\nAccess-Control-Allow-Origin: *");
      }else if(env!=null){
       e.Response=env.CreateWebResourceResponse(null,404,"Missing","");
      }
@@ -403,7 +466,7 @@ partial class Vellune:Form {
    try{home.BeginInvoke(new Action(()=>Send(data)));}catch{}
    return;
   }
-  try{if(home.CoreWebView2!=null)home.CoreWebView2.PostWebMessageAsJson(json.Serialize(data));}catch{}
+  try{if(home.CoreWebView2!=null)home.CoreWebView2.PostWebMessageAsJson(ToJson(data));}catch{}
  }
  void Save(string name,string data){
   lock(cacheIoLock){
@@ -481,7 +544,7 @@ partial class Vellune:Form {
    if(msg=="ready"){
     TestLog("page ready");
     var raw=await Task.Run(()=>LoadData("library","[]"));
-    var rows=await Task.Run(()=>new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.Deserialize<Track[]>(raw))??new Track[0];
+    var rows=await Task.Run(()=>FromJson<Track[]>(raw))??new Track[0];
     bool pruned=false;
     var validRows=new List<Track>();
     foreach(var t in rows){
@@ -492,7 +555,7 @@ partial class Vellune:Form {
     }
     if(pruned){
      var snap=validRows.ToArray();
-     await Task.Run(()=>Save("library",new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.Serialize(snap)));
+     await Task.Run(()=>Save("library",ToJson(snap)));
     }
     var webSess=LoadAppleWebSession();
     string appleCacheRaw=await Task.Run(()=>LoadData("apple-library",""));
@@ -504,7 +567,7 @@ partial class Vellune:Form {
      sessionSavedAt=webSess!=null?webSess.SavedAt:0,
      appleCache=appleCacheRaw,
      webFallback=webProfileFallback,
-     version="0.7.2",
+     version="0.8.0",
      downloadDir=DownloadDir,
      defaultDownloadDir=DefaultDownloadDir,
      dataDir=root
@@ -578,14 +641,14 @@ partial class Vellune:Form {
      if(d.ShowDialog(this)==DialogResult.OK)await Scan(d.FileNames);
     }
    }else if(msg.StartsWith("remove:")&&!busy){
-    string id=msg.Substring(7);tracks.Remove(id);Save("library",json.Serialize(tracks.Values));
+    string id=msg.Substring(7);tracks.Remove(id);Save("library",ToJson(tracks.Values));
     Send(new {kind="remove",id});
    }else if(msg.StartsWith("deleteDownload:")&&!busy){
     string id=msg.Substring(15);
     Track t;
     if(tracks.TryGetValue(id,out t)&&t.nativeLocal){
      tracks.Remove(id);
-     Save("library",json.Serialize(tracks.Values));
+     Save("library",ToJson(tracks.Values));
      try{if(!String.IsNullOrEmpty(t.path)&&File.Exists(t.path))File.Delete(t.path);}catch{}
      Send(new {kind="remove",id=id,deletedFile=true});
     }
@@ -660,7 +723,7 @@ partial class Vellune:Form {
    });
    foreach(var t in added)tracks[t.id]=t;
    var snapshot=tracks.Values.ToArray();
-   await Task.Run(()=>Save("library",new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.Serialize(snapshot)));
+   await Task.Run(()=>Save("library",ToJson(snapshot)));
    Send(new {kind="added",rows=added,testing});
   }finally{busy=false;Send(new{kind="idle"});}
  }

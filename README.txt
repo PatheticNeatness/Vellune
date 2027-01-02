@@ -1,10 +1,26 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.7.2    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.8.0    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
-VelluneHelper.exe and the DLLs next to it. This build uses .NET Framework
-4.8 and Microsoft Edge WebView2 Runtime. If the WebView2 runtime is missing,
-install it from Microsoft:
+VelluneHelper.exe and WebView2Loader.dll next to it. This build uses .NET 10
+Desktop Runtime (x64) and Microsoft Edge WebView2 Runtime. If either runtime
+is missing, install it from Microsoft:
+https://dotnet.microsoft.com/download/dotnet/10.0
 https://developer.microsoft.com/microsoft-edge/webview2/
+
+WHAT IS NEW IN 0.8.0
+- Migrated Vellune from legacy .NET Framework 4.x to modern .NET 10
+  (net10.0-windows) with SDK-style project src\Vellune.csproj, single-file
+  x64 publishing, System.Text.Json (replacing legacy JavaScriptSerializer),
+  SocketsHttpHandler with native HTTP/2 & TLS 1.3 + Brotli/GZip/Deflate, and
+  native WinForms PerMonitorV2 high-DPI support.
+- Fixed artwork loading across Apple Music Home, playlists, albums, artists,
+  and songs: modern TLS 1.2/1.3 & HTTP/2 multiplexing on the disk-cached /img
+  artwork proxy (and LRCLIB), Apple {c}/{f} artwork URL template expansion,
+  *.apple.com / *.cdn-apple.com / *.icloud*.com cover host support, '+'-safe
+  query decoding, image payload validation, and automatic direct-HTTPS
+  fallback on <img> elements.
+- Moved the floating mini-player's clickable audio quality badge directly
+  beneath the artist name for a cleaner, more balanced footer layout.
 
 WHAT IS NEW IN 0.7.2
 - Account & Region now exposes Sign in again for both the Apple Music web

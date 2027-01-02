@@ -8,7 +8,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 partial class Vellune {
@@ -83,7 +82,7 @@ partial class Vellune {
   File.WriteAllText(CustomDownloadDirConfigPath,trimmed,Encoding.UTF8);
  }
  bool NativeAvailable {get{return File.Exists(HelperPath);}}
- string HelperPath {get{return Path.Combine(Application.StartupPath,"VelluneHelper.exe");}}
+ string HelperPath {get{return Path.Combine(AppDir,"VelluneHelper.exe");}}
 
  static string Str(Dictionary<string,object> d,string key,string fallback=""){
   object v;return d!=null&&d.TryGetValue(key,out v)&&v!=null?Convert.ToString(v,CultureInfo.InvariantCulture):fallback;
@@ -101,7 +100,7 @@ partial class Vellune {
  string NativeDsp(Dictionary<string,object> m){
   if(m==null||!m.ContainsKey("dsp"))return "";
   var d=m["dsp"] as Dictionary<string,object>;
-  return d==null?"":json.Serialize(d);
+  return d==null?"":ToJson(d);
  }
  static bool ValidNativeQuality(string q){return q=="efficient"||q=="high"||q=="lossless"||q=="hires";}
  static double Clamp(double v,double lo,double hi){return v<lo?lo:v>hi?hi:v;}
@@ -110,9 +109,22 @@ partial class Vellune {
   return s.Length>max?s.Substring(0,max):s;
  }
  static string SafeImageUrl(object value){
-  string s=CleanMeta(value,800);
+  string s=CleanMeta(value,1600);
+  if(s.StartsWith("//"))s="https:"+s;
+  else if(s.StartsWith("http://",StringComparison.OrdinalIgnoreCase))s="https://"+s.Substring(7);
   Uri uri;
-  return Uri.TryCreate(s,UriKind.Absolute,out uri)&&uri.Scheme=="https"&&(uri.Host=="mzstatic.com"||uri.Host.EndsWith(".mzstatic.com"))?s:"";
+  if(!Uri.TryCreate(s,UriKind.Absolute,out uri)||uri.Scheme!="https")return "";
+  string host=uri.Host??"";
+  bool allowed=IsAllowedArtHost(host,"mzstatic.com")
+   ||IsAllowedArtHost(host,"apple.com")
+   ||IsAllowedArtHost(host,"cdn-apple.com")
+   ||IsAllowedArtHost(host,"icloud.com")
+   ||IsAllowedArtHost(host,"icloud-content.com");
+  return allowed?uri.AbsoluteUri:"";
+ }
+ static bool IsAllowedArtHost(string host,string domain){
+  return host.Equals(domain,StringComparison.OrdinalIgnoreCase)
+   ||host.EndsWith("."+domain,StringComparison.OrdinalIgnoreCase);
  }
  static readonly HashSet<string> ReservedWinNames=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
   "CON","PRN","AUX","NUL","COM1","COM2","COM3","COM4","COM5","COM6","COM7","COM8","COM9",
@@ -211,7 +223,7 @@ partial class Vellune {
    bool found=false;string name="",region="";
    if(r.ExitCode==0){
     try{
-     object[] rows=new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.DeserializeObject(r.Stdout) as object[];
+     object[] rows=ParseJsonObject(r.Stdout) as object[];
      if(rows!=null){
       foreach(object row in rows){
        var d=row as Dictionary<string,object>;if(d==null||!Flag(d,"ready")||Flag(d,"locked"))continue;
@@ -307,7 +319,7 @@ partial class Vellune {
  bool SendNativePlayer(object command){
   StreamWriter w;lock(nativeStateLock)w=nativePlayerInput;
   if(w==null)return false;
-  string line=new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.Serialize(command);
+  string line=ToJson(command);
   lock(nativeWriteLock){try{w.WriteLine(line);w.Flush();return true;}catch{return false;}}
  }
  void StopNativePlayer(){
@@ -319,7 +331,7 @@ partial class Vellune {
  void NativeProcessLine(NativeProcessState state,string line){
   if(String.IsNullOrWhiteSpace(line))return;
   Dictionary<string,object> m;
-  try{m=new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.DeserializeObject(line) as Dictionary<string,object>;}catch{return;}
+  try{m=ParseJsonDict(line);}catch{return;}
   if(m==null)return;
   string kind=Str(m,"event");
   if(kind=="state"){
@@ -447,7 +459,7 @@ partial class Vellune {
   if(!NativeAvailable){Send(new{kind="nativeDevices",devices=new object[0],error="VelluneHelper.exe is missing"});return;}
   HelperOutput r=await RunNativeCapture("devices",12000);
   object devices=new object[0];string error="";
-  if(r.ExitCode==0){try{devices=new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.DeserializeObject(r.Stdout);}catch{devices=new object[0];error="Could not read the audio device list.";}}
+  if(r.ExitCode==0){try{devices=ParseJsonObject(r.Stdout);}catch{devices=new object[0];error="Could not read the audio device list.";}}
   else error=SafeError(r.Stderr,r.ExitCode);
   Send(new{kind="nativeDevices",devices=devices,error=error});
  }
@@ -494,7 +506,7 @@ partial class Vellune {
     string output=await stdout;lock(errors)errorsText=errors.ToString();
     if(!exited)throw new Exception("The Apple Music download timed out.");
     if(p.ExitCode!=0)throw new Exception(SafeError(errorsText,p.ExitCode));
-    Dictionary<string,object> rootObj;try{rootObj=new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.DeserializeObject(output) as Dictionary<string,object>;}catch{rootObj=null;}
+    Dictionary<string,object> rootObj;try{rootObj=ParseJsonDict(output);}catch{rootObj=null;}
     var selection=rootObj==null?null:Obj(rootObj.ContainsKey("Selection")?rootObj["Selection"]:null);
     if(selection==null)throw new Exception("The Apple Music helper returned no audio format information.");
     string codec=Str(selection,"Codec"),actual=Str(selection,"ActualQuality");
@@ -537,7 +549,7 @@ partial class Vellune {
   t.artistId=CleanMeta(meta!=null&&meta.ContainsKey("artistId")?meta["artistId"]:"",120);
   t.albumId=CleanMeta(meta!=null&&meta.ContainsKey("albumId")?meta["albumId"]:"",120);
   t.codec=codec;t.actualQuality=actual;t.sampleRate=sampleRate;t.bitDepth=bitDepth;t.bitRate=bitRate;t.bytes=bytes;
-  try{Save("library",json.Serialize(tracks.Values));}catch{}
+  try{Save("library",ToJson(tracks.Values));}catch{}
   Send(new{kind="downloaded",row=t,song=song,quality=quality,codec=codec,actualQuality=actual,sampleRate=sampleRate,bitDepth=bitDepth,bitRate=bitRate,bytes=bytes});
  }
  protected override void OnFormClosed(FormClosedEventArgs e){

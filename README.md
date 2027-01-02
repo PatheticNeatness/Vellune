@@ -2,7 +2,7 @@
 
 ![Vellune icon](src/icon.png)
 
-Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.7.2 adds Sign in again controls and forced fresh reauthentication for both the Apple Music web session and Native FairPlay in Settings -> Account & Region, alongside Version 0.7.1's Apple Music Home page (Listen Now recommendations, Top Charts, Recently Played) with a top-left Home button, a fully scrollable left sidebar with Settings pinned at the bottom, a Takt-style floating mini-player that hides smoothly while scrolling and springs back afterward, Takt's `SyncCoordinator` + `RefreshMerge` synchronization with per-view Sync buttons displaying the last sync date/time, and fixes multi-line description wrapping in Settings cards.
+Vellune is the Windows x64 desktop music player built on **.NET 10**. Local playback and Apple Music share one library and queue. Version 0.8.0 migrates Vellune from legacy .NET Framework 4.x to modern **.NET 10 (`net10.0-windows`)** with `System.Text.Json`, HTTP/2 + TLS 1.3 `SocketsHttpHandler`, `HighDpiMode.PerMonitorV2`, and single-file publishing; fixes artwork loading across Home, playlists, and tracks (including Apple `{c}`/`{f}` artwork templates, Apple/iCloud cover hosts, `+`-safe query decoding, image validation, and direct HTTPS fallback); and moves the floating mini-player's audio quality badge cleanly beneath the artist name.
 
 ## High-fidelity Apple Music & Takt-style features
 
@@ -23,7 +23,7 @@ An Apple Music subscription, available catalog renditions, and a compatible outp
 
 ## Download
 
-[Download Vellune 0.7.2 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.7.2-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
+[Download Vellune 0.8.0 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.8.0-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, `WebView2Loader.dll`, and the readme beside it. Requires [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) and [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
 ## Startup and WebView2
 
@@ -53,13 +53,13 @@ For a trusted unsigned ZIP you downloaded directly, right-click the ZIP → **Pr
 
 ## Build from source
 
-From this directory in Windows PowerShell, with .NET Framework 4.8 and Edge WebView2 Runtime installed:
+From this directory in Windows PowerShell, with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Edge WebView2 Runtime installed:
 
 ```powershell
 .\src\restore.ps1
 .\src\build-helper.ps1    # Go 1.27.5 or newer; optional when keeping helper from a release ZIP
-.\src\build.ps1
+.\src\build.ps1           # Add -SelfContained to bundle the .NET 10 runtime
 .\Vellune.exe
 ```
 
-The restore script verifies packages by SHA-256. See [setup, limitations and licenses](README.txt) and [third-party notices](THIRD-PARTY-NOTICES.md). The native helper is built from the AGPL-3.0 `amcore-hiro-go` project bundled under `src/native/amcore-hiro-go`.
+`restore.ps1` and `build.ps1` use `dotnet restore` and `dotnet publish` on `src/Vellune.csproj` (`net10.0-windows`, single-file x64). See [setup, limitations and licenses](README.txt) and [third-party notices](THIRD-PARTY-NOTICES.md). The native helper is built from the AGPL-3.0 `amcore-hiro-go` project bundled under `src/native/amcore-hiro-go`.
