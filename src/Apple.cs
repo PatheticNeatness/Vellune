@@ -40,7 +40,7 @@ partial class Vellune {
  AppleWebSession appleWebSession;
  System.Windows.Forms.Timer appleLoginTimer;
  Label appleLoginStatus;
- bool appleLoginActive,appleLoginPolling;
+ bool appleLoginActive,appleLoginPolling,appleLoginClearCookies;
  string appleLoginRejected="";
  string AppleWebSessionPath {get{return Path.Combine(root,"apple-web.bin");}}
  string AppleWebClearMarker {get{return Path.Combine(root,"apple-web-clear");}}
@@ -305,6 +305,7 @@ partial class Vellune {
   }
  }
  async Task ShowAppleWebLogin(){
+  bool forceClear=appleLoginClearCookies;appleLoginClearCookies=false;
   if(!NativeAvailable){Send(new{kind="note",text="VelluneHelper.exe is missing. Restore it before signing in to Apple Music.",timeout=7000});return;}
   if(appleLoginActive)return;
   appleLoginActive=true;appleLoginPolling=false;appleLoginRejected="";
@@ -331,7 +332,7 @@ partial class Vellune {
     e.Handled=true;
     if(IsAppleHttps(e.Uri)){try{web.Navigate(e.Uri);}catch{}}
    };
-   if(File.Exists(AppleWebClearMarker)){
+   if(forceClear||File.Exists(AppleWebClearMarker)){
     try{web.CookieManager.DeleteAllCookies();}catch{}
     try{File.Delete(AppleWebClearMarker);}catch{}
    }
@@ -347,7 +348,13 @@ partial class Vellune {
    Send(new{kind="note",text="Could not open Apple's sign-in page: "+ex.Message,timeout=7000});
   }
  }
- async Task StartAppleWebLogin(){
+ async Task StartAppleWebLogin(bool forceLogin=false){
+  if(forceLogin){
+   if(appleLoginActive)return;
+   appleLoginClearCookies=true;
+   await ShowAppleWebLogin();
+   return;
+  }
   var check=new AppleWebCheck();
   await appleWebGate.WaitAsync();
   try{check=await CheckAppleWebSession(false,false);}
@@ -617,7 +624,7 @@ partial class Vellune {
  async Task AppleRequest(string request){
   var m=json.Deserialize<Dictionary<string,object>>(request);
   var cmd=Str(m,"cmd");
-  if(cmd=="connect"){await StartAppleWebLogin();return;}
+  if(cmd=="connect"){await StartAppleWebLogin(Flag(m,"forceLogin"));return;}
   if(cmd=="forget"){DisconnectAppleWeb();return;}
   if(cmd=="accountInfo"){await SendAccountInfo();return;}
   if(cmd=="lyrics"){await FetchLyricsAsync(m);return;}

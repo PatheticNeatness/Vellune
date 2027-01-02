@@ -1,10 +1,16 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.7.1    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.7.2    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and the DLLs next to it. This build uses .NET Framework
 4.8 and Microsoft Edge WebView2 Runtime. If the WebView2 runtime is missing,
 install it from Microsoft:
 https://developer.microsoft.com/microsoft-edge/webview2/
+
+WHAT IS NEW IN 0.7.2
+- Account & Region now exposes Sign in again for both the Apple Music web
+  session and Native FairPlay, even while signed in. The Apple Music path opens
+  a fresh Apple login page and keeps the saved session until a new login
+  succeeds; Native FairPlay reopens the Apple ID / 2FA sign-in dialog.
 
 WHAT IS NEW IN 0.7.1
 - Apple Music Home page with top-left Home button: personalized Listen Now
@@ -62,7 +68,9 @@ APPLE MUSIC SETUP & FAIRPLAY
 Open Apple Music or Settings > Account & Region and connect your Apple Music
 web session (tokens are stored via Windows DPAPI; passwords are never saved).
 Sign in to Native FairPlay in Settings > Account & Region (2FA supported) to
-enable on-device ALAC lossless streaming and offline downloads.
+enable on-device ALAC lossless streaming and offline downloads. Both cards keep
+Sign in again available when already connected; use it to reopen the sign-in
+procedure without signing out first.
 
 WINDOWS SMARTSCREEN / DEFENDER
 Unsigned Windows executables downloaded from the internet trigger Windows

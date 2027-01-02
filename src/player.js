@@ -1805,7 +1805,7 @@ $('npMoreBtn').onclick = e => {
 };
 
 // Static Icon Initialization
-$('brand').innerHTML = '<img width="32" height="32" src="/icon.png" alt="">Vellune<span class="ver-tag">0.7.1</span>';
+$('brand').innerHTML = '<img width="32" height="32" src="/icon.png" alt="">Vellune<span class="ver-tag">0.7.2</span>';
 $('glass').innerHTML = icon('search');
 $('navBack').innerHTML = icon('back');
 $('navFwd').innerHTML = icon('fwd');

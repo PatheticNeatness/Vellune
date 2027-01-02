@@ -156,7 +156,7 @@ let S = {
 };
 let db = new Map();
 let downloadedBySong = new Map();
-let appInfo = { version: '0.7.1', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
+let appInfo = { version: '0.7.2', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
 let accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
 let cacheStatsData = null;
 
@@ -1521,7 +1521,7 @@ function deduplicateTracks(rows) {
 }
 
 // ---- Native FairPlay Auth Modals ----
-function setupAM() { am('connect'); }
+function setupAM(force = false) { am('connect', force ? { forceLogin: true } : {}); }
 function nativeSignIn(error = '') {
   modal('Native FairPlay sign-in',
     '<p>Sign in with your Apple ID to enable on-device FairPlay ALAC playback and offline downloads. Two-factor authentication is supported; your password is never stored.</p>' +
@@ -1737,6 +1737,7 @@ function renderSettingsHtml() {
       '<div class="kv-row"><span>Session saved</span><span>' + esc(savedStr) + '</span></div>' +
       '<div class="kv-row"><span>Last library sync</span><span>' + esc(formatRelative(amLibrarySyncedAt)) + ' · ' + amSongs.length + ' songs, ' + amLists.length + ' playlists</span></div>' +
       '<div class="line" style="margin-top:4px;flex-wrap:wrap">' +
+      ((connected || configured) ? btn('apple', 'Sign in again', 'setupAM(true)', 'secondary', 'Sign in again') : '') +
       (connected || configured
         ? btn('sync', 'Sync library now', 'syncAM(false)', 'primary', syncingLibrary ? 'Syncing…' : 'Sync library now') +
           btn('close', 'Sign out', "confirmDo('Sign out of Apple Music?','This clears the saved web session and cached web library. Your downloaded audio in Music\\\\Vellune stays intact.',()=>am('forget'))", 'danger-btn', 'Sign out')
@@ -1753,7 +1754,7 @@ function renderSettingsHtml() {
         : '<p class="muted" style="margin:0">Apple only issues Lossless ALAC keys to native apps. Sign in here with your Apple ID (2FA supported) to stream and download ALAC up to 24-bit / 192 kHz.</p>') +
       '<div class="line" style="margin-top:4px">' +
       (!native.available ? '<span class="muted">Restore VelluneHelper.exe next to Vellune.exe.</span>'
-        : native.signedIn ? btn('close', 'Sign out of FairPlay', 'nativeLogout()', 'danger-btn', 'Sign out of FairPlay')
+        : native.signedIn ? btn('apple', 'Sign in again', 'nativeSignIn()', 'secondary', 'Sign in again') + btn('close', 'Sign out of FairPlay', 'nativeLogout()', 'danger-btn', 'Sign out of FairPlay')
         : btn('apple', 'Sign in for FairPlay', 'nativeSignIn()', 'primary', 'Sign in for FairPlay')) +
       '</div></div>';
 

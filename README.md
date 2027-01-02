@@ -2,7 +2,7 @@
 
 ![Vellune icon](src/icon.png)
 
-Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.7.1 adds an Apple Music Home page (Listen Now recommendations, Top Charts, Recently Played) with a top-left Home button, a fully scrollable left sidebar with Settings pinned at the bottom, a Takt-style floating mini-player that hides smoothly while scrolling and springs back afterward, Takt's `SyncCoordinator` + `RefreshMerge` synchronization with per-view Sync buttons displaying the last sync date/time, and fixes multi-line description wrapping in Settings cards.
+Vellune is the Windows x64 desktop music player. Local playback and Apple Music share one library and queue. Version 0.7.2 adds Sign in again controls and forced fresh reauthentication for both the Apple Music web session and Native FairPlay in Settings -> Account & Region, alongside Version 0.7.1's Apple Music Home page (Listen Now recommendations, Top Charts, Recently Played) with a top-left Home button, a fully scrollable left sidebar with Settings pinned at the bottom, a Takt-style floating mini-player that hides smoothly while scrolling and springs back afterward, Takt's `SyncCoordinator` + `RefreshMerge` synchronization with per-view Sync buttons displaying the last sync date/time, and fixes multi-line description wrapping in Settings cards.
 
 ## High-fidelity Apple Music & Takt-style features
 
@@ -17,13 +17,13 @@ Vellune is the Windows x64 desktop music player. Local playback and Apple Music 
 - **Persistent disk caching** — synced Apple Music songs, playlists, per-playlist tracklists, albums, artists, lyrics, and cover art are cached atomically on disk (`cache/`, `artcache/`, `apple-library.json`) so startup and navigation paint instantaneously without re-downloading every time. Startup silently verifies the web session without hijacking your view.
 - **Music folder downloads (`Music\Vellune`)** — offline Apple Music ALAC `.m4a` downloads are organized into `%USERPROFILE%\Music\Vellune\<Artist>\<Album>\<Title>.m4a` by default (customizable in **Settings → Downloads & Storage**).
 - **Classic and Aurora sound engines** — Vellune's Windows implementations of Takt's two sound-enhancement engines (**Classic** 5-band EQ + presets/tone controls; **Aurora** adaptive dynamics, stereo width, styles, and 10-band EQ), with live updates and Compare Dry A/B toggle. Bit-perfect exclusive WASAPI bypasses DSP at 100% digital volume.
-- **Apple Music web sign-in & Native FairPlay** — sign in via Apple's web login for library/catalog/lyrics (stored via Windows DPAPI), and sign in to Native FairPlay (2FA supported) for on-device Lossless/Hi-Res ALAC decryption through the bundled `amcore-hiro-go` helper.
+- **Apple Music web sign-in & Native FairPlay** — sign in via Apple's web login for library/catalog/lyrics (stored via Windows DPAPI), and sign in to Native FairPlay (2FA supported) for on-device Lossless/Hi-Res ALAC decryption through the bundled `amcore-hiro-go` helper. **Sign in again** in Account & Region reopens either sign-in procedure even when already signed in; the Apple web reauthentication path opens a fresh login page without removing the saved session until a new login succeeds.
 
 An Apple Music subscription, available catalog renditions, and a compatible output device are still required. Apple can deliver a lower tier than requested; Vellune reports the delivered format in the **Audio Quality & Signal Path** inspector instead of assuming the requested one. Downloaded tracks are for your own offline listening under Apple's terms, not DRM-free redistribution.
 
 ## Download
 
-[Download Vellune 0.7.1 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.7.1-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
+[Download Vellune 0.7.2 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.7.2-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, the DLLs, and the readme beside it.
 
 ## Startup and WebView2
 

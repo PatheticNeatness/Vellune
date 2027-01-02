@@ -504,7 +504,7 @@ partial class Vellune:Form {
      sessionSavedAt=webSess!=null?webSess.SavedAt:0,
      appleCache=appleCacheRaw,
      webFallback=webProfileFallback,
-     version="0.7.1",
+     version="0.7.2",
      downloadDir=DownloadDir,
      defaultDownloadDir=DefaultDownloadDir,
      dataDir=root
