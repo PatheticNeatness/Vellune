@@ -6,9 +6,11 @@
 
 <aside>
   <div id="brand"></div>
-  <div id="nav"></div>
-  <small>Playlists<button id="newlist" title="New playlist"></button></small>
-  <div id="lists"></div>
+  <div class="aside-scroll">
+    <div id="nav"></div>
+    <small>Playlists<button id="newlist" title="New playlist"></button></small>
+    <div id="lists"></div>
+  </div>
   <div id="bottom"></div>
 </aside>
 
@@ -24,15 +26,15 @@
       <kbd>Ctrl K</kbd>
     </label>
     <div class="spacer"></div>
-    <button id="syncTop" class="secondary" hidden></button>
     <button id="importer" class="secondary"></button>
     <button id="sound" class="icon-btn" title="Audio & Sound"></button>
     <button id="settingsBtn" class="icon-btn" title="Settings"></button>
   </header>
+  <div id="syncProgressLine" class="sync-progress-bar" hidden><span id="syncProgressFill"></span></div>
   <section id="view"></section>
 </main>
 
-<footer>
+<footer id="miniPlayer" aria-label="Mini Player">
   <canvas id="miniMesh"></canvas>
   <div class="left now-trigger" id="now" tabindex="0" role="button" title="Open Full-Screen Now Playing" aria-label="Open Full-Screen Now Playing"></div>
   <div>

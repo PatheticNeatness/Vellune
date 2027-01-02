@@ -1,6 +1,6 @@
 'use strict';
 
-let page = 'library', sub = '', shown = [], current = '', toastTimer = 0;
+let page = 'home', sub = '', shown = [], current = '', toastTimer = 0;
 let ctx, bands, pre, audioDry, audioWet, audioComp, audioWidth;
 let limit = 100, scanning = false;
 let navHistory = [], navPos = -1, suppressHistory = false;
@@ -54,7 +54,9 @@ function go(p, s = '') {
   if (p !== 'amsearch') $('q').value = '';
   limit = 100;
   $('view').scrollTop = 0;
-  pushNavState(p, s, libraryTab, ['amPlaylist', 'albumDetail', 'artistDetail'].includes(p) ? activeDetail : null);
+  revealMiniPlayer();
+  pushNavState(p, s, libraryTab, ['amPlaylist', 'albumDetail', 'artistDetail', 'charts'].includes(p) ? activeDetail : null);
+  if (p === 'home') loadHome(false, true);
   render();
 }
 function setLibraryTab(tab) {
@@ -63,12 +65,14 @@ function setLibraryTab(tab) {
   sub = '';
   limit = 100;
   $('view').scrollTop = 0;
+  revealMiniPlayer();
   pushNavState('library', '', tab, null);
   render();
 }
 
 // ---- Sidebar Navigation ----
 const navNames = {
+  home: 'Home',
   library: 'Library',
   songs: 'Songs',
   album: 'Albums',
@@ -143,6 +147,7 @@ function nav() {
   const songCount = allLibrarySongs().length;
   const dlCount = downloadedBySong.size;
   $('nav').innerHTML =
+    btn('home', 'Home', "go('home')", page === 'home' || page === 'charts' ? 'active' : '', 'Home') +
     btn('library', 'Library', "go('library')", page === 'library' ? 'active' : '', 'Library') +
     btn('songs', 'Songs', "go('songs')", page === 'songs' ? 'active' : '', 'Songs<span class="nav-badge">' + (songCount || '') + '</span>') +
     btn('album', 'Albums', "go('album')", page === 'album' || page === 'albumDetail' ? 'active' : '', 'Albums') +
@@ -245,7 +250,25 @@ function downloadProgressHtml() {
 }
 
 // ---- Main View Renderer ----
-let currentAlbumsList = [], currentArtistsList = [];
+let currentAlbumsList = [], currentArtistsList = [], homeShelfRefs = [], homePlaylistsList = [];
+function openHomeShelfItem(idx) {
+  const item = homeShelfRefs[idx];
+  if (!item) return;
+  if (item.kind === 'album' && item.album) openAlbumDetail(item.album);
+  else if (item.kind === 'playlist' && item.playlist) openAMPlaylist(item.playlist);
+  else if (item.kind === 'artist' && item.artist) openArtistDetail(item.artist);
+}
+function playHomeList(tracksList, startIdx) {
+  if (!tracksList || !tracksList.length) return;
+  shown = tracksList.slice();
+  S.queue = shown.map(t => t.id);
+  if (S.shuffle) {
+    S.queue.unshift(...S.queue.splice(startIdx, 1));
+    randomize(1);
+    startIdx = 0;
+  }
+  load(startIdx);
+}
 function filterAndSortTracks(rows, q) {
   let out = rows.slice();
   if (libraryFilter === 'downloaded') out = out.filter(t => !!getDownloadedTrack(t));
@@ -269,11 +292,171 @@ function render() {
     return;
   }
 
+  // Takt-Style Apple Music Home View (Requirement #1)
+  if (page === 'home') {
+    const sf = effectiveStorefront();
+    const home = homeCache.get(sf);
+    const hasPersonal = connected && home && home.shelves && home.shelves.length > 0;
+    const topSongs = home?.topSongs || [];
+    const topAlbums = home?.topAlbums || [];
+    const topPlaylists = home?.topPlaylists || [];
+    const recentRemote = home?.recentlyPlayed || [];
+    shown = topSongs.slice();
+    currentAlbumsList = topAlbums.slice();
+    homePlaylistsList = topPlaylists.slice();
+    homeShelfRefs = [];
+
+    let html = '<div class="line toolbar">' +
+      '<div><h2 style="font-size:26px;letter-spacing:-0.7px">Home</h2>' +
+      '<div class="by">' + esc((hasPersonal ? 'Listen Now' : 'Apple Music') + ' · ' + storefrontName(sf)) + '</div></div>' +
+      '<div class="spacer"></div>' +
+      (connected ? syncButtonHtml('home', home?.syncedAt || 0, 'loadHome(true,false)', 'Sync') : '') +
+      '</div>';
+
+    if (!connected && !configured) {
+      html += '<div id="hero"><div id="disc"></div><div class="cap">Apple Music · Listen Now</div><h1>Welcome to Vellune</h1>' +
+        '<p>Sign in with your Apple Music account for personalized Listen Now recommendations, Top Charts, synced lyrics, and lossless FairPlay playback.</p>' +
+        '<div class="line">' +
+        btn('apple', 'Sign in to Apple Music', 'setupAM()', 'primary', 'Sign in to Apple Music') +
+        btn('library', 'Open Local Library', "go('library')", 'secondary', 'Open Library') +
+        '</div></div>';
+    } else if (!home && activeSyncTasks.has('home')) {
+      html += '<div id="empty">' + icon('home') + '<h3>Loading Apple Music Home…</h3><p>Fetching Listen Now recommendations and charts for ' + esc(storefrontName(sf)) + '.</p></div>';
+    } else if (home) {
+      // Personalized Listen Now Shelves
+      if (home.shelves && home.shelves.length) {
+        for (const shelf of home.shelves) {
+          html += '<div class="section-head"><h2>' + esc(shelf.title) + '</h2></div><div class="cards-carousel">';
+          for (const item of shelf.items) {
+            const refIdx = homeShelfRefs.push(item) - 1;
+            if (item.kind === 'album' && item.album) {
+              html += albumCardHtml(item.album, 'openHomeShelfItem(' + refIdx + ')');
+            } else if (item.kind === 'playlist' && item.playlist) {
+              const pl = item.playlist;
+              const artUrl = pl.attributes?.artwork?.url || '';
+              html += '<div class="group" onclick="openHomeShelfItem(' + refIdx + ')"><div class="group-art-wrap">' +
+                rawArtHtml(artUrl, 340, 'list') + '</div><b>' + esc(pl.attributes?.name || 'Playlist') + '</b>' +
+                '<span class="by">' + esc(pl.attributes?.curatorName || 'Apple Music') + '</span></div>';
+            } else if (item.kind === 'artist' && item.artist) {
+              html += artistCardHtml(item.artist, 'openHomeShelfItem(' + refIdx + ')');
+            }
+          }
+          html += '</div>';
+        }
+      }
+
+      // #1 Top Chart Hero Card + Top Songs (#2-#7)
+      if (topSongs.length) {
+        const first = topSongs[0];
+        const firstArt = trackArtSrc(first, 500);
+        const dlInfo = getTrackDownloadState(first);
+        html += '<div class="home-chart-hero" onclick="playAt(0)">' +
+          (firstArt ? '<div class="hch-bg" style="background-image:url(\'' + esc(firstArt) + '\')"></div>' : '') +
+          (firstArt ? '<img class="hch-art" src="' + esc(firstArt) + '" alt="">' : '<div class="hch-art">' + icon('songs') + '</div>') +
+          '<div class="hch-info"><div class="hch-rank">#1 · Top Song in ' + esc(storefrontName(sf)) + '</div>' +
+          '<h2 class="cut">' + esc(first.title) + '</h2>' +
+          '<div class="muted" style="margin:0"><span class="link-text" onclick="event.stopPropagation();openArtistForTrack(shown[0])">' + esc(first.artist) + '</span>' +
+          (first.album ? ' · <span class="link-text" onclick="event.stopPropagation();openAlbumForTrack(shown[0])">' + esc(first.album) + '</span>' : '') + '</div>' +
+          '<div class="line" style="margin-top:8px">' +
+          btn('play', 'Play Top Chart', 'event.stopPropagation();playAt(0)', 'primary', 'Play Full Chart') +
+          btn('heart', 'Favorite', 'event.stopPropagation();favorite(shown[0].id)', 'icon-btn ' + (S.fav.includes(first.id) ? 'on' : '')) +
+          (dlInfo.state === 'done'
+            ? '<span class="trait-pill dl-pill">' + icon('dlDone') + esc(formatDownloadQualityTag(dlInfo.entry)) + '</span>'
+            : (native.available ? btn('download', 'Download', "event.stopPropagation();downloadSong(shown[0].id,S.downloadQuality||'lossless')", 'secondary', 'Download') : '')) +
+          '</div></div></div>';
+
+        const chartRows = topSongs.slice(1, 7);
+        if (chartRows.length) {
+          html += '<div class="section-head"><h2>Top Songs</h2><button class="see-all" onclick="openCharts(\'songs\')">See all</button></div>' +
+            '<div id="rows">' + chartRows.map((t, idx) => row(t, idx + 1)).join('') + '</div>';
+        }
+      }
+
+      // Top Albums Carousel
+      if (topAlbums.length) {
+        html += '<div class="section-head"><h2>Top Albums</h2><button class="see-all" onclick="openCharts(\'albums\')">See all</button></div>' +
+          '<div class="cards-carousel">' + topAlbums.map((alb, i) => albumCardHtml(alb, 'openAlbumDetail(currentAlbumsList[' + i + '])')).join('') + '</div>';
+      }
+
+      // Top Playlists Carousel
+      if (topPlaylists.length) {
+        html += '<div class="section-head"><h2>Top Playlists</h2><button class="see-all" onclick="openCharts(\'playlists\')">See all</button></div>' +
+          '<div class="cards-carousel">' + topPlaylists.map((pl, i) =>
+            '<div class="group" onclick="openAMPlaylist(homePlaylistsList[' + i + '])"><div class="group-art-wrap">' +
+            rawArtHtml(pl.attributes?.artwork?.url || '', 340, 'list') + '</div><b>' + esc(pl.attributes?.name || 'Playlist') + '</b>' +
+            '<span class="by">' + esc(pl.attributes?.curatorName || 'Apple Music') + '</span></div>'
+          ).join('') + '</div>';
+      }
+
+      // Apple Music Recently Played
+      if (recentRemote.length) {
+        html += '<div class="section-head"><h2>Recently Played</h2></div><div class="cards-carousel">' +
+          recentRemote.slice(0, 12).map((t, i) => {
+            const art = trackArtSrc(t, 300);
+            return '<div class="group" onclick="playHomeList(homeCache.get(effectiveStorefront()).recentlyPlayed,' + i + ')"><div class="group-art-wrap">' +
+              (art ? '<img loading="lazy" class="art" src="' + esc(art) + '" alt="">' : '<div class="art">' + icon('songs') + '</div>') +
+              (getDownloadedTrack(t) ? '<span class="card-badge">' + icon('dlDone') + '</span>' : '') +
+              '</div><b>' + esc(t.title) + '</b><span class="by">' + esc(t.artist) + '</span></div>';
+          }).join('') + '</div>';
+      }
+    }
+
+    // Your Library Playlists Quick Shelf on Home
+    if (amLists.length) {
+      html += '<div class="section-head"><h2>Your Playlists</h2><button class="see-all" onclick="setLibraryTab(\'playlists\')">See all</button></div>' +
+        '<div class="cards-carousel">' + amLists.slice(0, 12).map((l, i) => {
+          const cached = amPlaylistCache.get(l.id);
+          const artUrl = l.attributes?.artwork?.url || l._art || cached?.artwork || '';
+          const counts = cached ? collectionDownloadCounts(cached.tracks) : null;
+          return '<div class="group" onclick="openAMPlaylist(' + i + ')"><div class="group-art-wrap">' +
+            rawArtHtml(artUrl, 320, 'list') +
+            (counts && counts.saved > 0 ? '<span class="card-badge">' + icon('dlDone') + (counts.allDone ? '' : counts.saved + '/' + counts.total) + '</span>' : '') +
+            '</div><b>' + esc(l.attributes?.name || 'Playlist') + '</b>' +
+            '<span class="by">' + (l._count != null ? l._count + ' songs' : 'Library playlist') + '</span></div>';
+        }).join('') + '</div>';
+    } else if (!home && (connected || configured)) {
+      html += '<div id="empty">' + icon('home') + '<h3>Home is ready to sync</h3><p>Click Sync above to load your Apple Music recommendations and Top Charts.</p>' +
+        (connected ? btn('sync', 'Sync Home now', 'loadHome(true,false)', 'primary', 'Sync Home') : '') + '</div>';
+    }
+    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    return;
+  }
+
+  // Charts "See All" View
+  if (page === 'charts' && activeDetail && activeDetail.kind === 'charts') {
+    const d = activeDetail;
+    const labels = { songs: 'Top Songs', albums: 'Top Albums', playlists: 'Top Playlists' };
+    let html = '<div class="line toolbar"><h2>' + esc((labels[d.type] || 'Charts') + ' · ' + storefrontName(d.storefront)) + '</h2><div class="spacer"></div>';
+    if (d.type === 'songs' && d.songs.length) html += btn('play', 'Play all', 'playAt(0)', 'primary', 'Play all') + btn('shuffle', 'Shuffle', 'mix()', 'secondary', 'Shuffle');
+    html += '</div>';
+    if (d.loading) {
+      html += '<div id="empty">' + icon('songs') + '<h3>Loading chart…</h3></div>';
+    } else if (d.type === 'songs') {
+      shown = d.songs;
+      html += '<div class="row labels"><span>#</span><span>Title</span><span>Album</span><span></span><span></span><span style="text-align:right">Time</span><span></span></div>' +
+        '<div id="rows">' + shown.map((t, i) => row(t, i)).join('') + '</div>';
+    } else if (d.type === 'albums') {
+      shown = [];
+      currentAlbumsList = d.albums;
+      html += '<div class="groups">' + d.albums.map((alb, i) => albumCardHtml(alb, 'openAlbumDetail(currentAlbumsList[' + i + '])')).join('') + '</div>';
+    } else {
+      shown = [];
+      homePlaylistsList = d.playlists;
+      html += '<div class="groups">' + d.playlists.map((pl, i) =>
+        '<div class="group" onclick="openAMPlaylist(homePlaylistsList[' + i + '])"><div class="group-art-wrap">' +
+        rawArtHtml(pl.attributes?.artwork?.url || '', 340, 'list') + '</div><b>' + esc(pl.attributes?.name || 'Playlist') + '</b>' +
+        '<span class="by">' + esc(pl.attributes?.curatorName || 'Apple Music') + '</span></div>'
+      ).join('') + '</div>';
+    }
+    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    return;
+  }
+
   // Apple Music Hub View
   if (page === 'apple') {
     shown = [];
     let buttons = connected
-      ? btn('sync', 'Sync library', 'syncAM(false)', 'primary', syncingLibrary ? 'Syncing…' : 'Sync library') +
+      ? syncButtonHtml('library', amLibrarySyncedAt, 'syncAM(false)', 'Sync library') +
         btn('settings', 'Account & Settings', "openSettings('account')", 'secondary', 'Account & Settings')
       : btn('apple', 'Connect Apple Music', 'setupAM()', 'primary', configured ? 'Reconnect Apple Music' : 'Connect Apple Music') +
         btn('settings', 'Settings', "openSettings('account')", 'secondary', 'Settings');
@@ -369,7 +552,7 @@ function render() {
       '</div><div class="hero-actions">' +
       (rows.length ? btn('play', 'Play', 'playAt(0)', 'primary', 'Play') + btn('shuffle', 'Shuffle', 'mix()', 'secondary', 'Shuffle') : '') +
       (native.available && dlCounts.total > dlCounts.saved ? btn('download', 'Download playlist', "downloadCollection(shown,'playlist songs')", 'tonal', dlCounts.saved ? 'Download remaining (' + (dlCounts.total - dlCounts.saved) + ')' : 'Download all') : '') +
-      (connected ? btn('sync', 'Refresh playlist', 'openAMPlaylist(activeDetail.id,true)', 'secondary', d.syncing ? 'Syncing…' : 'Refresh') : '') +
+      (connected ? syncButtonHtml('pl:' + d.id, d.syncedAt, 'openAMPlaylist(activeDetail.id,true)', 'Sync') : '') +
       '</div></div></div>';
     if (d.loading && !rows.length) {
       html += '<div id="empty">' + icon('list') + '<h3>Loading playlist…</h3><p>Fetching tracks from Apple Music and saving to cache.</p></div>';
@@ -416,7 +599,7 @@ function render() {
       (rows.length ? btn('play', 'Play album', 'playAt(0)', 'primary', 'Play') + btn('shuffle', 'Shuffle', 'mix()', 'secondary', 'Shuffle') : '') +
       (native.available && dlCounts.total > dlCounts.saved ? btn('download', 'Download album', "downloadCollection(shown,'album tracks')", 'tonal', dlCounts.saved ? 'Download remaining' : 'Download album') : '') +
       (showCompleteBtn ? btn('album', 'Show complete album', 'loadFullCatalogAlbum()', 'secondary', d.loadingFull ? 'Loading…' : 'Show complete album') : '') +
-      (!alb.isLocalOnly && connected ? btn('sync', 'Refresh album', 'openAlbumDetail(activeDetail.album,true)', 'secondary', d.syncing ? 'Syncing…' : 'Refresh') : '') +
+      (!alb.isLocalOnly && connected ? syncButtonHtml('alb:' + d.id, d.syncedAt, 'openAlbumDetail(activeDetail.album,true)', 'Sync') : '') +
       '</div></div></div>';
 
     if (d.loading && !rows.length) {
@@ -482,7 +665,7 @@ function render() {
       '<div class="hero-actions">' +
       (primaryTracks.length ? btn('play', 'Play top songs', 'playAt(0)', 'primary', topTracks.length ? 'Play Top Songs' : 'Play Songs') + btn('shuffle', 'Shuffle', 'mix()', 'secondary', 'Shuffle') : '') +
       (connected && ar.id && /^\d+$/.test(String(ar.id)) ? btn('songs', 'All Songs', 'loadArtistAllSongs(true)', 'tonal', 'All Songs') : '') +
-      (connected ? btn('sync', 'Refresh artist', 'openArtistDetail(activeDetail.artist,true)', 'secondary', d.syncing ? 'Syncing…' : 'Refresh') : '') +
+      (connected ? syncButtonHtml('art:' + d.id, d.syncedAt, 'openArtistDetail(activeDetail.artist,true)', 'Sync') : '') +
       '</div></div></div>';
 
     if (d.loading && !primaryTracks.length && !currentAlbumsList.length) {
@@ -527,7 +710,7 @@ function render() {
       [['songs', 'Songs'], ['albums', 'Albums'], ['artists', 'Artists'], ['playlists', 'Playlists']].map(([k, lbl]) =>
         '<button class="' + (libraryTab === k ? 'active' : '') + '" onclick="setLibraryTab(\'' + k + '\')">' + lbl + '</button>'
       ).join('') + '</div><div class="spacer"></div>' +
-      (connected ? btn('sync', 'Sync library', 'syncAM(false)', 'secondary', syncingLibrary ? 'Syncing…' : 'Sync') : '') +
+      (connected ? syncButtonHtml('library', amLibrarySyncedAt, 'syncAM(false)', 'Sync') : '') +
       '</div>';
 
     if (libraryTab === 'songs') {
@@ -646,6 +829,7 @@ function render() {
         : actions) + '</div></div>';
   }
   html += '<div class="line toolbar"><h2 class="cut">' + esc(q ? 'Results · ' + count : title) + '</h2><div class="spacer"></div>';
+  if (page === 'songs' && connected) html += syncButtonHtml('library', amLibrarySyncedAt, 'syncAM(false)', 'Sync');
   if (page === 'downloads') html += btn('folder', 'Open Music\\Vellune', "send('openDownloads')", 'secondary', 'Open Music\\Vellune');
   if (q) html += btn('apple', 'Search Apple Music', "searchAM($('q').value.trim())", 'secondary', 'Search Apple Music');
   if (list) html += btn('more', 'Playlist options', 'listOptions(event)', 'icon-btn');
@@ -668,9 +852,58 @@ function render() {
   v.innerHTML = '<div class="view-inner">' + html + '</div>';
 }
 
+// ---- Floating Mini-Player Scroll-Hide & Smooth Reappear (Takt chromeScrollConnection) ----
+let lastViewScrollTop = 0, miniScrollAccum = 0, miniRevealTimer = 0;
+let miniHovered = false, miniDragging = false;
+function hideMiniPlayerOnScroll() {
+  const f = $('miniPlayer');
+  if (!f || miniHovered || miniDragging || ensureUiSettings().autoHideMiniPlayer === false) return;
+  f.classList.add('scroll-hidden');
+}
+function revealMiniPlayer() {
+  clearTimeout(miniRevealTimer);
+  miniScrollAccum = 0;
+  const f = $('miniPlayer');
+  if (f) f.classList.remove('scroll-hidden');
+}
+function scheduleMiniReveal(delayMs = 420) {
+  clearTimeout(miniRevealTimer);
+  miniRevealTimer = setTimeout(revealMiniPlayer, delayMs);
+}
+$('miniPlayer').addEventListener('mouseenter', () => { miniHovered = true; revealMiniPlayer(); });
+$('miniPlayer').addEventListener('mouseleave', () => { miniHovered = false; });
+$('miniPlayer').addEventListener('pointerdown', () => { miniDragging = true; revealMiniPlayer(); });
+window.addEventListener('pointerup', () => { miniDragging = false; });
+window.addEventListener('mousemove', e => {
+  if (e.clientY >= innerHeight - 98 && $('miniPlayer').classList.contains('scroll-hidden')) {
+    revealMiniPlayer();
+  }
+}, { passive: true });
+
 $('view').onscroll = () => {
   const v = $('view');
-  if ($('rows') && limit < shown.length && v.scrollTop + v.clientHeight > v.scrollHeight - 360) {
+  const curTop = v.scrollTop;
+  const dy = Math.abs(curTop - lastViewScrollTop);
+  lastViewScrollTop = curTop;
+
+  if (ensureUiSettings().autoHideMiniPlayer !== false && !miniHovered && !miniDragging) {
+    const canScroll = v.scrollHeight > v.clientHeight + 40;
+    if (canScroll && dy >= 1) {
+      if ($('miniPlayer').classList.contains('scroll-hidden')) {
+        scheduleMiniReveal(420);
+      } else {
+        miniScrollAccum += dy;
+        if (miniScrollAccum >= 22 && curTop > 12) {
+          miniScrollAccum = 0;
+          hideMiniPlayerOnScroll();
+          scheduleMiniReveal(420);
+        }
+      }
+    }
+    if (curTop <= 4) scheduleMiniReveal(120);
+  }
+
+  if ($('rows') && limit < shown.length && curTop + v.clientHeight > v.scrollHeight - 360) {
     const start = limit;
     limit += 100;
     const hideAlbum = page === 'albumDetail';
@@ -1544,7 +1777,6 @@ $('now').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventD
 $('sound').onclick = () => openSettings('audio');
 $('settingsBtn').onclick = () => openSettings();
 $('newlist').onclick = () => editList();
-$('syncTop').onclick = () => syncAM(false);
 $('importer').onclick = e => popup(e, [['Add music folder', () => send('folder')], ['Add audio files', () => send('files')]]);
 
 $('npClose').onclick = closeNowPlaying;
@@ -1573,7 +1805,7 @@ $('npMoreBtn').onclick = e => {
 };
 
 // Static Icon Initialization
-$('brand').innerHTML = '<img width="32" height="32" src="/icon.png" alt="">Vellune<span class="ver-tag">0.7</span>';
+$('brand').innerHTML = '<img width="32" height="32" src="/icon.png" alt="">Vellune<span class="ver-tag">0.7.1</span>';
 $('glass').innerHTML = icon('search');
 $('navBack').innerHTML = icon('back');
 $('navFwd').innerHTML = icon('fwd');
@@ -1652,7 +1884,8 @@ host.addEventListener('message', e => {
     S.queue = S.queue.filter(known);
     a.volume = S.vol / 100;
     if (S.idx >= 0) load(S.idx, false);
-    if (!S.queue.length && !db.size && !configured) page = 'apple';
+    if (!S.queue.length && !db.size && !configured) page = 'home';
+    else if (configured) { page = 'home'; loadHome(false, true); }
     else page = 'library';
     pushNavState(page, '', libraryTab, null);
     ensureAnimLoop();
@@ -1708,7 +1941,53 @@ async function selfTest() {
   amLists = [{ id: 'p.example', attributes: { name: 'Late Night Synth' }, _count: 2, _songIds: ['1001', '1002'] }];
   amPlaylistCache.set('p.example', { id: 'p.example', name: 'Late Night Synth', tracks: [db.get('am_i.t1'), db.get('am_i.t2')], syncedAt: Date.now() });
 
-  // 1) Screenshot Full-Screen Now Playing Player
+  // Seed Home cache with personalized Listen Now shelf, Top Chart hero, Top Songs & Albums
+  homeCache.set('us', {
+    storefront: 'us',
+    syncedAt: Date.now() - 120000,
+    shelves: [{
+      id: 'rec-1',
+      title: 'Top Picks for You',
+      items: [
+        { kind: 'album', album: amAlbums[0] },
+        { kind: 'album', album: amAlbums[1] },
+        { kind: 'playlist', playlist: { id: 'p.example', isLibrary: true, attributes: { name: 'Late Night Synth', curatorName: 'Your Library' } } }
+      ]
+    }],
+    topSongs: [db.get('am_i.t1'), db.get('am_i.t2'), db.get('am_i.t3')],
+    topAlbums: amAlbums,
+    topPlaylists: [{ id: 'pl.chart1', isLibrary: false, attributes: { name: "Today's Hits", curatorName: 'Apple Music' } }],
+    recentlyPlayed: [db.get('am_i.t2'), db.get('am_i.t3')]
+  });
+  // Add extra playlists to test unified left-sidebar scroll
+  for (let pIdx = 1; pIdx <= 6; pIdx++) {
+    amLists.push({ id: 'p.extra' + pIdx, attributes: { name: 'Mix Vol. ' + pIdx }, _count: 10 + pIdx });
+  }
+
+  // 0) Screenshot Apple Music Home page + floating mini-player + Home button at top
+  go('home');
+  $('toast').hidden = true;
+  await wait(320);
+  send('test:shot:shot_home');
+  await wait(120);
+
+  // Test scroll-hide animation on floating mini-player
+  $('view').scrollTop = 180;
+  $('view').dispatchEvent(new Event('scroll'));
+  await wait(240);
+  send('test:mini_hidden ' + $('miniPlayer').classList.contains('scroll-hidden'));
+  send('test:shot:shot_mini_hidden');
+  await wait(360);
+  send('test:mini_reappeared ' + (!$('miniPlayer').classList.contains('scroll-hidden')));
+
+  // 1) Screenshot Settings -> Appearance & Player (verify Expressive Wavy / Luminous Glow wrapping)
+  openSettings('appearance');
+  $('toast').hidden = true;
+  await wait(280);
+  send('test:shot:shot_appearance');
+  await wait(120);
+
+  // 2) Screenshot Full-Screen Now Playing Player
   openNowPlaying(false);
   await wait(450);
   send('test:shot:shot_np_player');

@@ -1,10 +1,24 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.7.0    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.7.1    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and the DLLs next to it. This build uses .NET Framework
 4.8 and Microsoft Edge WebView2 Runtime. If the WebView2 runtime is missing,
 install it from Microsoft:
 https://developer.microsoft.com/microsoft-edge/webview2/
+
+WHAT IS NEW IN 0.7.1
+- Apple Music Home page with top-left Home button: personalized Listen Now
+  shelves, #1 Top Chart hero card, Top Songs / Albums / Playlists (with See all
+  chart screens), Recently Played, and Your Playlists.
+- Floating Takt-style bottom mini-player with artwork mesh backdrop that hides
+  smoothly while scrolling and springs back after scrolling stops (toggleable
+  in Settings > Appearance & Player).
+- Entire left menu (navigation + playlists) scrolls together while Settings
+  stays fixed at the bottom.
+- Takt-style SyncCoordinator + RefreshMerge reconciliation (stable artwork
+  identities, memoized playlist track counts & cover backfill, live sync
+  progress bar) with explicit Sync buttons showing the last sync date/time.
+- Fixed multi-line button descriptions overflowing choice cards in Settings.
 
 WHAT IS NEW IN 0.7.0
 - Takt-inspired interface with unified Library menu (Songs, Albums, Artists,

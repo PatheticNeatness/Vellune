@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="0.7.0.0" processorArchitecture="amd64" name="PatheticNeatness.Vellune" type="win32" />
+  <assemblyIdentity version="0.7.1.0" processorArchitecture="amd64" name="PatheticNeatness.Vellune" type="win32" />
   <description>Vellune music player for Windows</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>

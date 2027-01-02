@@ -6,6 +6,7 @@ const send = s => host.postMessage(s);
 const a = $('audio');
 
 const icons = {
+  home: 'M3 10.5L12 3l9 7.5V20a1.5 1.5 0 0 1-1.5 1.5H15v-6.5h-6v6.5H4.5A1.5 1.5 0 0 1 3 20Z',
   wave: 'M2 10v4M7 6v12M12 2v20M17 7v10M22 9v6',
   plus: 'M12 5v14M5 12h14',
   songs: 'M9 18V5l12-3v13M9 18a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M21 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M9 9l12-3',
@@ -80,6 +81,21 @@ function formatRelative(ts) {
   if (diff < 86400000) return Math.floor(diff / 3600000) + 'h ago';
   return new Date(ts).toLocaleDateString();
 }
+function formatSyncDate(ts) {
+  if (!ts) return 'Never synced';
+  const d = new Date(ts);
+  const now = new Date();
+  const hm = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  if (sameDay) return 'Today, ' + hm;
+  const sameYear = d.getFullYear() === now.getFullYear();
+  const dayStr = d.toLocaleDateString(undefined, sameYear ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' });
+  return dayStr + ', ' + hm;
+}
+function formatSyncFull(ts) {
+  if (!ts) return 'Not synchronized yet';
+  return 'Last synced: ' + new Date(ts).toLocaleString();
+}
 function formatTotalDuration(rows) {
   const sec = rows.reduce((acc, t) => acc + (Number(t.seconds) || 0), 0);
   const mins = Math.round(sec / 60);
@@ -134,12 +150,13 @@ let S = {
     progressStyle: 'wavy',
     miniBackdrop: true,
     miniIntensity: 78,
+    autoHideMiniPlayer: true,
     artistAlbumsGrid: true
   }
 };
 let db = new Map();
 let downloadedBySong = new Map();
-let appInfo = { version: '0.7.0', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
+let appInfo = { version: '0.7.1', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
 let accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
 let cacheStatsData = null;
 
@@ -149,6 +166,9 @@ let amLibrarySyncedAt = 0;
 let amPlaylistCache = new Map(); // id -> { syncedAt, ids, tracks, name, description, curator, artwork }
 let amAlbumCache = new Map();    // id -> { syncedAt, album, tracks, catalogTracks, fullLoaded }
 let amArtistCache = new Map();   // id -> { syncedAt, artist, topSongs, albums, bio, origin, bornOrFormed, genres }
+let homeCache = new Map();       // storefront -> { syncedAt, storefront, shelves, topSongs, topAlbums, topPlaylists, recentlyPlayed }
+let chartsCache = new Map();     // storefront:type -> { syncedAt, type, songs, albums, playlists }
+let activeSyncTasks = new Map(); // key -> { label, progress, startedAt }
 let lyricsCache = new Map();     // key -> { lines, isSynced, source }
 let searchState = { query: '', songs: [], albums: [], artists: [], playlists: [], loading: false };
 let activeDetail = null;         // current albumDetail / artistDetail / amPlaylist state
@@ -166,13 +186,101 @@ function ensureUiSettings() {
   const defaults = {
     accent: 'coral', artworkBackdrop: true, animateBackdrop: true,
     lyricsBlur: true, progressStyle: 'wavy', miniBackdrop: true,
-    miniIntensity: 78, artistAlbumsGrid: true
+    miniIntensity: 78, autoHideMiniPlayer: true, artistAlbumsGrid: true
   };
   S.ui = Object.assign(defaults, S.ui);
   if (S.showDownloadQualityBadge === undefined) S.showDownloadQualityBadge = true;
   if (!S.downloadQuality || !['lossless', 'hires'].includes(S.downloadQuality)) S.downloadQuality = 'lossless';
   document.documentElement.dataset.accent = S.ui.accent || 'coral';
   return S.ui;
+}
+
+// ---- Takt RefreshMerge & SyncCoordinator ----
+function artworkIdentity(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  const noQuery = raw.replace(/^http:\/\//i, 'https://').split('?')[0].split('#')[0];
+  const idx = noQuery.toLowerCase().indexOf('/image/thumb/');
+  if (idx >= 0) {
+    return noQuery.slice(idx + 13).replace(/\/(?:\{w\}x\{h\}|\d+x\d+)[^/]*$/, '');
+  }
+  return noQuery;
+}
+function sameArtworkUrl(u1, u2) {
+  if (u1 === u2) return true;
+  if (!u1 || !u2) return false;
+  return artworkIdentity(u1) === artworkIdentity(u2);
+}
+function keepSimilarArtwork(oldUrl, freshUrl) {
+  return (oldUrl && freshUrl && sameArtworkUrl(oldUrl, freshUrl)) ? oldUrl : (freshUrl || oldUrl || '');
+}
+function reconcilePlaylistsList(oldLists, freshLists) {
+  const byId = new Map((oldLists || []).filter(Boolean).map(l => [l.id, l]));
+  return (freshLists || []).filter(Boolean).map(fresh => {
+    const prev = byId.get(fresh.id);
+    if (!prev) return fresh;
+    const out = Object.assign({}, fresh);
+    if (prev._count != null && out._count == null) out._count = prev._count;
+    if (prev._songIds && !out._songIds) out._songIds = prev._songIds;
+    const freshArt = fresh.attributes?.artwork?.url || '';
+    const prevArt = prev.attributes?.artwork?.url || prev._art || '';
+    if (!freshArt && prevArt) out._art = prevArt;
+    else if (freshArt && prevArt && sameArtworkUrl(prevArt, freshArt)) out._art = prevArt;
+    if (prev._lastMod && !out._lastMod) out._lastMod = prev._lastMod;
+    return out;
+  });
+}
+function updateSyncProgressBar() {
+  const bar = $('syncProgressLine'), fill = $('syncProgressFill');
+  if (!bar || !fill) return;
+  if (!activeSyncTasks.size) {
+    bar.hidden = true;
+    fill.style.width = '0%';
+    return;
+  }
+  let maxP = 0.08;
+  for (const t of activeSyncTasks.values()) maxP = Math.max(maxP, t.progress || 0.08);
+  bar.hidden = false;
+  fill.style.width = Math.round(clamp(maxP, 0.06, 1) * 100) + '%';
+}
+function startSyncTask(key, label, fn) {
+  if (activeSyncTasks.has(key)) return Promise.resolve();
+  activeSyncTasks.set(key, { label, progress: 0.06, startedAt: Date.now() });
+  updateSyncProgressBar();
+  const setProgress = p => {
+    const cur = activeSyncTasks.get(key);
+    if (!cur) return;
+    cur.progress = Math.max(cur.progress, clamp(p, 0, 1));
+    updateSyncProgressBar();
+    document.querySelectorAll('[data-sync-key="' + CSS.escape(key) + '"] .sync-meta').forEach(el => {
+      el.textContent = Math.round(cur.progress * 100) + '%';
+    });
+  };
+  return Promise.resolve().then(() => fn(setProgress)).finally(() => {
+    activeSyncTasks.delete(key);
+    updateSyncProgressBar();
+  });
+}
+function syncButtonHtml(taskKey, syncedAt, onClickExpr, label = 'Sync') {
+  const task = activeSyncTasks.get(taskKey);
+  const syncing = !!task;
+  const pct = syncing ? Math.round((task.progress || 0.08) * 100) + '%' : '';
+  const meta = syncing ? pct : formatSyncDate(syncedAt);
+  const tip = syncing ? (task.label + ' (' + pct + ')') : (formatSyncFull(syncedAt) + ' · Click to synchronize');
+  return '<button class="sync-btn' + (syncing ? ' syncing' : '') + '" data-sync-key="' + esc(taskKey) + '" title="' + esc(tip) + '" ' +
+    (syncing ? 'disabled ' : '') + 'onclick="' + onClickExpr + '">' +
+    icon('sync') + '<span>' + esc(syncing ? 'Syncing…' : label) + '</span>' +
+    '<span class="sync-meta">' + esc(meta) + '</span></button>';
+}
+async function runWithConcurrency(items, limitCount, worker) {
+  const queue = items.slice();
+  const runners = Array.from({ length: Math.min(limitCount, queue.length) }, async () => {
+    while (queue.length) {
+      const item = queue.shift();
+      await worker(item);
+    }
+  });
+  await Promise.all(runners);
 }
 
 // ---- Artwork Proxy (Same-Origin + On-Disk Cache for Instant Load & Canvas Color Extraction) ----
@@ -597,57 +705,239 @@ function normalizeAppleArtist(item, isLibrary = false) {
   };
 }
 
-// ---- Sync Apple Music Library (Songs, Playlists, Albums, Artists) ----
+// ---- Takt-Style Library Synchronization (with RefreshMerge + Memoized Playlist Backfill) ----
 async function syncAM(silent = false) {
   if (!connected) return;
-  if (syncingLibrary) return;
-  syncingLibrary = true;
-  const sid = ++session;
-  progress = 'Syncing library…';
-  updateSyncButton();
-  if (page === 'apple' && !silent) render();
-  try {
-    const [songs, lists, albumsRaw] = await Promise.all([
-      pages('/v1/me/library/songs?limit=100&include=catalog').catch(() => pages('/v1/me/library/songs?limit=100')),
-      pages('/v1/me/library/playlists?limit=100'),
-      pages('/v1/me/library/albums?limit=100&include=catalog').catch(() => pages('/v1/me/library/albums?limit=100').catch(() => []))
-    ]);
-    if (session !== sid) return;
-    for (const t of db.values()) if (t.apple) t.inLibrary = false;
-    amSongs = importAM(songs, true);
-    const oldCounts = new Map(amLists.map(l => [l.id, l._count]));
-    amLists = (lists || []).map(l => {
-      if (oldCounts.has(l.id)) l._count = oldCounts.get(l.id);
-      return l;
-    });
-    amAlbums = (albumsRaw || []).map(aItem => normalizeAppleAlbum(aItem, true)).filter(Boolean);
-    // Optional library artists fetch (non-fatal)
+  return startSyncTask('library', 'Synchronizing library', async onProgress => {
+    syncingLibrary = true;
+    const sid = ++session;
+    progress = 'Syncing library…';
+    if (!silent) render();
     try {
-      const artistsRaw = await pages('/v1/me/library/artists?limit=100&include=catalog', 10);
-      if (session === sid) amArtists = (artistsRaw || []).map(ar => normalizeAppleArtist(ar, true)).filter(Boolean);
-    } catch {}
-    if (!storefront) {
+      onProgress(0.08);
+      const [songs, lists, albumsRaw] = await Promise.all([
+        pages('/v1/me/library/songs?limit=100&include=catalog').catch(() => pages('/v1/me/library/songs?limit=100')),
+        pages('/v1/me/library/playlists?limit=100'),
+        pages('/v1/me/library/albums?limit=100&include=catalog').catch(() => pages('/v1/me/library/albums?limit=100').catch(() => []))
+      ]);
+      if (session !== sid) return;
+      onProgress(0.45);
+      for (const t of db.values()) if (t.apple) t.inLibrary = false;
+      amSongs = importAM(songs, true);
+      amLists = reconcilePlaylistsList(amLists, lists || []);
+      const freshAlbums = (albumsRaw || []).map(aItem => normalizeAppleAlbum(aItem, true)).filter(Boolean);
+      const oldAlbMap = new Map(amAlbums.map(x => [x.id, x]));
+      amAlbums = freshAlbums.map(aItem => {
+        const old = oldAlbMap.get(aItem.id);
+        if (old) aItem.image = keepSimilarArtwork(old.image, aItem.image);
+        return aItem;
+      });
+      onProgress(0.62);
+
+      // Takt memoized backfill: fetch missing playlist track counts & fallback covers (only when changed or missing)
+      const needsMeta = amLists.filter(l => {
+        if (!l || !l.id) return false;
+        const mod = l.attributes?.lastModifiedDate || '';
+        const missingCount = l._count == null || (mod && l._lastMod !== mod);
+        const missingArt = !(l.attributes?.artwork?.url || l._art);
+        return missingCount || missingArt;
+      });
+      if (needsMeta.length) {
+        let done = 0;
+        await runWithConcurrency(needsMeta.slice(0, 30), 4, async l => {
+          try {
+            const r = await getApple('/v1/me/library/playlists/' + encodeURIComponent(l.id) + '/tracks?limit=1');
+            if (session !== sid) return;
+            const total = Number(r?.meta?.total ?? (Array.isArray(r?.data) ? r.data.length : 0));
+            if (Number.isFinite(total)) l._count = total;
+            l._lastMod = l.attributes?.lastModifiedDate || '';
+            const firstArt = r?.data?.[0]?.attributes?.artwork?.url || '';
+            if (!l.attributes?.artwork?.url && !l._art && firstArt) l._art = firstArt;
+          } catch {}
+          done++;
+          onProgress(0.62 + (done / Math.min(needsMeta.length, 30)) * 0.24);
+        });
+      }
+
       try {
-        const sf = await getApple('/v1/me/storefront');
-        if (sf?.data?.[0]?.id) { storefront = sf.data[0].id.toLowerCase(); accountInfo.storefront = storefront; }
+        const artistsRaw = await pages('/v1/me/library/artists?limit=100&include=catalog', 10);
+        if (session === sid) amArtists = (artistsRaw || []).map(ar => normalizeAppleArtist(ar, true)).filter(Boolean);
+      } catch {}
+      onProgress(0.92);
+
+      if (!storefront) {
+        try {
+          const sf = await getApple('/v1/me/storefront');
+          if (sf?.data?.[0]?.id) { storefront = sf.data[0].id.toLowerCase(); accountInfo.storefront = storefront; }
+        } catch {}
+      }
+      amLibrarySyncedAt = Date.now();
+      saveAppleCache();
+      onProgress(1);
+      progress = '';
+      if (!silent) note('Synced ' + amSongs.length + ' songs, ' + amAlbums.length + ' albums & ' + amLists.length + ' playlists');
+    } catch (e) {
+      if (sid === session) {
+        progress = 'Sync failed · try again';
+        if (!silent) note(e.message);
+      }
+    } finally {
+      syncingLibrary = false;
+      if (sid === session) {
+        if (!current && S.idx >= 0 && db.has(S.queue[S.idx])) load(S.idx, false);
+        else { render(); player(); }
+      }
+    }
+  });
+}
+
+// ---- Takt-Style Apple Music Home Loader (Listen Now + Charts + Recently Played) ----
+function localTimezoneParam() {
+  const offsetMin = -new Date().getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMin);
+  return sign + String(Math.floor(abs / 60)).padStart(2, '0') + ':' + String(abs % 60).padStart(2, '0');
+}
+async function loadHome(force = false, silent = false) {
+  const sf = effectiveStorefront();
+  const cacheKey = 'home_' + sf;
+  let cached = homeCache.get(sf);
+  if (!cached) {
+    const raw = await diskCacheGet(cacheKey);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed) {
+          for (const t of (parsed.topSongs || [])) if (t && t.id) db.set(t.id, t);
+          for (const t of (parsed.recentlyPlayed || [])) if (t && t.id) db.set(t.id, t);
+          cached = parsed;
+          homeCache.set(sf, cached);
+          if (page === 'home') render();
+        }
       } catch {}
     }
-    amLibrarySyncedAt = Date.now();
-    saveAppleCache();
-    progress = '';
-    if (!silent) note('Synced ' + amSongs.length + ' songs, ' + amAlbums.length + ' albums & ' + amLists.length + ' playlists');
+  }
+  if (!connected) return cached || null;
+  if (!force && cached && isCacheFresh(cached.syncedAt, 15 * 60 * 1000)) return cached;
+
+  return startSyncTask('home', 'Synchronizing Apple Music Home', async onProgress => {
+    if (page === 'home' && !silent) render();
+    try {
+      onProgress(0.15);
+      const tz = encodeURIComponent(localTimezoneParam());
+      const [songsRes, albumsRes, playlistsRes, recentRes, recsRes] = await Promise.all([
+        getApple('/v1/catalog/' + sf + '/charts?types=songs&limit=20').catch(() => null),
+        getApple('/v1/catalog/' + sf + '/charts?types=albums&limit=12').catch(() => null),
+        getApple('/v1/catalog/' + sf + '/charts?types=playlists&limit=12').catch(() => null),
+        getApple('/v1/me/recent/played/tracks?limit=16').catch(() => null),
+        getApple('/v1/me/recommendations?name=listen-now&timezone=' + tz + '&include[personal-recommendation]=primary-content&types=albums,playlists,library-playlists,stations,artists&art[url]=f&platform=web&limit[personal-recommendation]=20').catch(() => null)
+      ]);
+      onProgress(0.75);
+
+      const topSongIds = importAM(songsRes?.results?.songs?.[0]?.data || [], false);
+      const topSongs = topSongIds.map(id => db.get(id)).filter(Boolean);
+      const topAlbums = (albumsRes?.results?.albums?.[0]?.data || []).map(x => normalizeAppleAlbum(x, false)).filter(Boolean);
+      const topPlaylists = (playlistsRes?.results?.playlists?.[0]?.data || []).map(pl => ({
+        id: pl.id,
+        isLibrary: false,
+        attributes: {
+          name: pl.attributes?.name || 'Playlist',
+          curatorName: pl.attributes?.curatorName || 'Apple Music',
+          description: pl.attributes?.description || null,
+          artwork: pl.attributes?.artwork || null
+        }
+      }));
+      const recentIds = importAM(recentRes?.data || [], false);
+      const recentlyPlayed = recentIds.map(id => db.get(id)).filter(Boolean);
+
+      const shelves = [];
+      for (const rec of (recsRes?.data || [])) {
+        const tObj = rec?.attributes?.title || rec?.attributes?.titleWithoutName || {};
+        const title = (tObj.stringForDisplay || tObj.standard || tObj.short || '').trim();
+        if (!title) continue;
+        const items = [];
+        for (const res of (rec?.relationships?.contents?.data || [])) {
+          if (res.type === 'albums' || res.type === 'library-albums') {
+            const alb = normalizeAppleAlbum(res, res.type === 'library-albums');
+            if (alb) items.push({ kind: 'album', album: alb });
+          } else if (res.type === 'playlists' || res.type === 'library-playlists') {
+            items.push({
+              kind: 'playlist',
+              playlist: {
+                id: res.id,
+                isLibrary: res.type === 'library-playlists',
+                attributes: {
+                  name: res.attributes?.name || 'Playlist',
+                  curatorName: res.attributes?.curatorName || 'Apple Music',
+                  description: res.attributes?.description || null,
+                  artwork: res.attributes?.artwork || null
+                }
+              }
+            });
+          } else if (res.type === 'artists') {
+            const ar = normalizeAppleArtist(res, false);
+            if (ar) items.push({ kind: 'artist', artist: ar });
+          }
+        }
+        if (items.length) shelves.push({ id: rec.id, title, items });
+      }
+
+      const data = {
+        storefront: sf,
+        syncedAt: Date.now(),
+        shelves,
+        topSongs,
+        topAlbums,
+        topPlaylists,
+        recentlyPlayed
+      };
+      homeCache.set(sf, data);
+      diskCacheSet(cacheKey, data);
+      onProgress(1);
+      if (page === 'home') render();
+      if (force && !silent) note('Home synchronized');
+      return data;
+    } catch (e) {
+      if (force && !silent) note('Could not sync Home: ' + e.message);
+      if (page === 'home') render();
+      return cached || null;
+    }
+  });
+}
+
+async function openCharts(type = 'songs') {
+  const sf = effectiveStorefront();
+  const key = sf + ':' + type;
+  let cached = chartsCache.get(key);
+  activeDetail = {
+    kind: 'charts',
+    type,
+    storefront: sf,
+    songs: cached?.songs || [],
+    albums: cached?.albums || [],
+    playlists: cached?.playlists || [],
+    syncedAt: cached?.syncedAt || 0,
+    loading: !cached
+  };
+  go('charts', type);
+  if (!connected || (cached && isCacheFresh(cached.syncedAt, 15 * 60 * 1000))) return;
+  try {
+    const r = await getApple('/v1/catalog/' + sf + '/charts?types=' + encodeURIComponent(type) + '&limit=30');
+    const res = r?.results || {};
+    const entry = {
+      type, storefront: sf, syncedAt: Date.now(),
+      songs: type === 'songs' ? importAM(res.songs?.[0]?.data || [], false).map(id => db.get(id)).filter(Boolean) : [],
+      albums: type === 'albums' ? (res.albums?.[0]?.data || []).map(x => normalizeAppleAlbum(x, false)).filter(Boolean) : [],
+      playlists: type === 'playlists' ? (res.playlists?.[0]?.data || []) : []
+    };
+    chartsCache.set(key, entry);
+    if (page === 'charts' && activeDetail && activeDetail.type === type) {
+      Object.assign(activeDetail, entry, { loading: false });
+      render();
+    }
   } catch (e) {
-    if (sid === session) {
-      progress = 'Sync failed · try again';
-      if (!silent) note(e.message);
-    }
-  } finally {
-    syncingLibrary = false;
-    updateSyncButton();
-    if (sid === session) {
-      if (!current && S.idx >= 0 && db.has(S.queue[S.idx])) load(S.idx, false);
-      else { render(); player(); }
-    }
+    if (page === 'charts' && activeDetail) { activeDetail.loading = false; render(); }
+    note(e.message);
   }
 }
 
@@ -696,52 +986,57 @@ async function openAMPlaylist(indexOrId, forceRefresh = false) {
   if (!shouldFetch || !connected) return;
 
   const isBg = !!cached && !forceRefresh;
-  activeDetail.syncing = true;
-  if (!isBg) render();
-  try {
-    const sf = effectiveStorefront();
-    let rows;
-    if (isLibrary) {
-      rows = await pages('/v1/me/library/playlists/' + encodeURIComponent(plId) + '/tracks?limit=100&include=catalog')
-        .catch(() => pages('/v1/me/library/playlists/' + encodeURIComponent(plId) + '/tracks?limit=100'));
-    } else {
-      rows = await pages('/v1/catalog/' + sf + '/playlists/' + encodeURIComponent(plId) + '/tracks?limit=100');
+  return startSyncTask('pl:' + plId, 'Synchronizing ' + plName, async onProgress => {
+    activeDetail.syncing = true;
+    if (!isBg) render();
+    try {
+      onProgress(0.18);
+      const sf = effectiveStorefront();
+      let rows;
+      if (isLibrary) {
+        rows = await pages('/v1/me/library/playlists/' + encodeURIComponent(plId) + '/tracks?limit=100&include=catalog')
+          .catch(() => pages('/v1/me/library/playlists/' + encodeURIComponent(plId) + '/tracks?limit=100'));
+      } else {
+        rows = await pages('/v1/catalog/' + sf + '/playlists/' + encodeURIComponent(plId) + '/tracks?limit=100');
+      }
+      onProgress(0.82);
+      const ids = importAM(rows, false);
+      const trackObjs = ids.map(id => db.get(id)).filter(Boolean);
+      const artFinal = keepSimilarArtwork(cached?.artwork || '', plArt || trackObjs.find(t => t.image)?.image || '');
+      const entry = {
+        id: plId, name: plName, description: plDesc, artwork: artFinal,
+        tracks: trackObjs, syncedAt: Date.now()
+      };
+      amPlaylistCache.set(plId, entry);
+      diskCacheSet('pl_' + plId, entry);
+      const listObj = amLists.find(x => x.id === plId);
+      if (listObj) {
+        listObj._count = trackObjs.length;
+        if (artFinal) listObj._art = artFinal;
+        listObj._songIds = trackObjs.map(t => t.song).filter(Boolean);
+        saveAppleCache();
+      }
+      onProgress(1);
+      if (page === 'amPlaylist' && activeDetail && activeDetail.id === plId) {
+        activeDetail.ids = ids;
+        activeDetail.artwork = artFinal;
+        activeDetail.syncedAt = entry.syncedAt;
+        activeDetail.loading = false;
+        activeDetail.syncing = false;
+        render();
+      } else {
+        nav();
+      }
+      if (forceRefresh) note('Synced playlist · ' + trackObjs.length + ' songs');
+    } catch (e) {
+      if (page === 'amPlaylist' && activeDetail && activeDetail.id === plId) {
+        activeDetail.loading = false;
+        activeDetail.syncing = false;
+        render();
+      }
+      if (!isBg) note(e.message);
     }
-    const ids = importAM(rows, false);
-    const trackObjs = ids.map(id => db.get(id)).filter(Boolean);
-    const artFinal = plArt || trackObjs.find(t => t.image)?.image || '';
-    const entry = {
-      id: plId, name: plName, description: plDesc, artwork: artFinal,
-      tracks: trackObjs, syncedAt: Date.now()
-    };
-    amPlaylistCache.set(plId, entry);
-    diskCacheSet('pl_' + plId, entry);
-    const listObj = amLists.find(x => x.id === plId);
-    if (listObj) {
-      listObj._count = trackObjs.length;
-      if (!listObj._art && artFinal) listObj._art = artFinal;
-      listObj._songIds = trackObjs.map(t => t.song).filter(Boolean);
-      saveAppleCache();
-    }
-    if (page === 'amPlaylist' && activeDetail && activeDetail.id === plId) {
-      activeDetail.ids = ids;
-      activeDetail.artwork = artFinal;
-      activeDetail.syncedAt = entry.syncedAt;
-      activeDetail.loading = false;
-      activeDetail.syncing = false;
-      render();
-    } else {
-      nav();
-    }
-    if (forceRefresh) note('Synced playlist · ' + trackObjs.length + ' songs');
-  } catch (e) {
-    if (page === 'amPlaylist' && activeDetail && activeDetail.id === plId) {
-      activeDetail.loading = false;
-      activeDetail.syncing = false;
-      render();
-    }
-    if (!isBg) note(e.message);
-  }
+  });
 }
 
 // ---- Takt-Style Album Detail View Loader (Requirement #7) ----
@@ -796,58 +1091,65 @@ async function openAlbumDetail(albumObjOrName, forceRefresh = false) {
   const shouldFetch = forceRefresh || !cached || !isCacheFresh(cached.syncedAt);
   if (!shouldFetch) return;
 
-  activeDetail.syncing = true;
-  if (!cached) render();
-  try {
-    const sf = effectiveStorefront();
-    const isLib = album.isLibrary || String(album.id).startsWith('l.');
-    let resp;
-    if (isLib) {
-      resp = await getApple('/v1/me/library/albums/' + encodeURIComponent(album.id) + '?include=tracks,catalog,artists')
-        .catch(() => getApple('/v1/me/library/albums/' + encodeURIComponent(album.id) + '?include=tracks'));
-    } else {
-      resp = await getApple('/v1/catalog/' + sf + '/albums/' + encodeURIComponent(album.id) + '?include=artists');
+  return startSyncTask('alb:' + key, 'Synchronizing ' + (album.title || 'album'), async onProgress => {
+    activeDetail.syncing = true;
+    if (!cached) render();
+    try {
+      onProgress(0.2);
+      const sf = effectiveStorefront();
+      const isLib = album.isLibrary || String(album.id).startsWith('l.');
+      let resp;
+      if (isLib) {
+        resp = await getApple('/v1/me/library/albums/' + encodeURIComponent(album.id) + '?include=tracks,catalog,artists')
+          .catch(() => getApple('/v1/me/library/albums/' + encodeURIComponent(album.id) + '?include=tracks'));
+      } else {
+        resp = await getApple('/v1/catalog/' + sf + '/albums/' + encodeURIComponent(album.id) + '?include=artists');
+      }
+      const res = resp?.data?.[0];
+      if (!res) throw Error('Album not found.');
+      const normAlbum = normalizeAppleAlbum(res, isLib);
+      if (cached?.album?.image) normAlbum.image = keepSimilarArtwork(cached.album.image, normAlbum.image);
+      let trackItems = res.relationships?.tracks?.data || [];
+      let nextPath = res.relationships?.tracks?.next || '';
+      if (nextPath) {
+        const more = await pages(nextPath, 15);
+        trackItems = trackItems.concat(more);
+      }
+      onProgress(0.85);
+      const ids = importAM(trackItems, isLib);
+      const tracksObjs = ids.map(id => db.get(id)).filter(Boolean);
+      tracksObjs.forEach(t => {
+        if (!t.albumId) t.albumId = normAlbum.id;
+        if (!t.artistId && normAlbum.artistId) t.artistId = normAlbum.artistId;
+        if (!t.image && normAlbum.image) t.image = normAlbum.image;
+      });
+      const entry = {
+        album: normAlbum,
+        tracks: tracksObjs,
+        catalogTracks: cached?.catalogTracks || null,
+        syncedAt: Date.now()
+      };
+      amAlbumCache.set(key, entry);
+      diskCacheSet('alb_' + key, entry);
+      onProgress(1);
+      if (page === 'albumDetail' && activeDetail && activeDetail.id === key) {
+        activeDetail.album = normAlbum;
+        activeDetail.ids = ids;
+        activeDetail.syncedAt = entry.syncedAt;
+        activeDetail.loading = false;
+        activeDetail.syncing = false;
+        render();
+      }
+      if (forceRefresh) note('Album synchronized');
+    } catch (e) {
+      if (page === 'albumDetail' && activeDetail && activeDetail.id === key) {
+        activeDetail.loading = false;
+        activeDetail.syncing = false;
+        render();
+      }
+      if (!cached && !dedupLocal.length) note(e.message);
     }
-    const res = resp?.data?.[0];
-    if (!res) throw Error('Album not found.');
-    const normAlbum = normalizeAppleAlbum(res, isLib);
-    let trackItems = res.relationships?.tracks?.data || [];
-    let nextPath = res.relationships?.tracks?.next || '';
-    if (nextPath) {
-      const more = await pages(nextPath, 15);
-      trackItems = trackItems.concat(more);
-    }
-    const ids = importAM(trackItems, isLib);
-    const tracksObjs = ids.map(id => db.get(id)).filter(Boolean);
-    tracksObjs.forEach(t => {
-      if (!t.albumId) t.albumId = normAlbum.id;
-      if (!t.artistId && normAlbum.artistId) t.artistId = normAlbum.artistId;
-      if (!t.image && normAlbum.image) t.image = normAlbum.image;
-    });
-    const entry = {
-      album: normAlbum,
-      tracks: tracksObjs,
-      catalogTracks: cached?.catalogTracks || null,
-      syncedAt: Date.now()
-    };
-    amAlbumCache.set(key, entry);
-    diskCacheSet('alb_' + key, entry);
-    if (page === 'albumDetail' && activeDetail && activeDetail.id === key) {
-      activeDetail.album = normAlbum;
-      activeDetail.ids = ids;
-      activeDetail.syncedAt = entry.syncedAt;
-      activeDetail.loading = false;
-      activeDetail.syncing = false;
-      render();
-    }
-  } catch (e) {
-    if (page === 'albumDetail' && activeDetail && activeDetail.id === key) {
-      activeDetail.loading = false;
-      activeDetail.syncing = false;
-      render();
-    }
-    if (!cached && !dedupLocal.length) note(e.message);
-  }
+  });
 }
 
 async function loadFullCatalogAlbum() {
@@ -985,67 +1287,72 @@ async function openArtistDetail(artistObjOrName, forceRefresh = false) {
   const shouldFetch = forceRefresh || !cached || !isCacheFresh(cached.syncedAt);
   if (!shouldFetch) return;
 
-  activeDetail.syncing = true;
-  if (!cached) render();
-  try {
-    const sf = effectiveStorefront();
-    let catalogId = (artist.id && /^\d+$/.test(String(artist.id))) ? String(artist.id) : '';
-    if (!catalogId) {
-      // Try resolving via a track's song->artists or catalog search
-      const songTrack = localSongs.find(t => t.song);
-      if (songTrack) {
-        const sr = await getApple('/v1/catalog/' + sf + '/songs/' + encodeURIComponent(songTrack.song) + '/artists?limit=5').catch(() => null);
-        const hit = (sr?.data || []).find(ar => (ar.attributes?.name || '').toLowerCase() === artistName.toLowerCase()) || sr?.data?.[0];
-        if (hit?.id) catalogId = hit.id;
+  return startSyncTask('art:' + key, 'Synchronizing ' + artistName, async onProgress => {
+    activeDetail.syncing = true;
+    if (!cached) render();
+    try {
+      onProgress(0.2);
+      const sf = effectiveStorefront();
+      let catalogId = (artist.id && /^\d+$/.test(String(artist.id))) ? String(artist.id) : '';
+      if (!catalogId) {
+        const songTrack = localSongs.find(t => t.song);
+        if (songTrack) {
+          const sr = await getApple('/v1/catalog/' + sf + '/songs/' + encodeURIComponent(songTrack.song) + '/artists?limit=5').catch(() => null);
+          const hit = (sr?.data || []).find(ar => (ar.attributes?.name || '').toLowerCase() === artistName.toLowerCase()) || sr?.data?.[0];
+          if (hit?.id) catalogId = hit.id;
+        }
+        if (!catalogId) {
+          const sr = await getApple('/v1/catalog/' + sf + '/search?types=artists&limit=5&term=' + encodeURIComponent(artistName));
+          const hit = (sr?.results?.artists?.data || []).find(ar => (ar.attributes?.name || '').toLowerCase() === artistName.toLowerCase()) || sr?.results?.artists?.data?.[0];
+          if (hit?.id) catalogId = hit.id;
+        }
       }
       if (!catalogId) {
-        const sr = await getApple('/v1/catalog/' + sf + '/search?types=artists&limit=5&term=' + encodeURIComponent(artistName));
-        const hit = (sr?.results?.artists?.data || []).find(ar => (ar.attributes?.name || '').toLowerCase() === artistName.toLowerCase()) || sr?.results?.artists?.data?.[0];
-        if (hit?.id) catalogId = hit.id;
+        if (page === 'artistDetail' && activeDetail) { activeDetail.loading = false; activeDetail.syncing = false; render(); }
+        return;
       }
-    }
-    if (!catalogId) {
+      onProgress(0.55);
+      const [artResp, topResp] = await Promise.all([
+        getApple('/v1/catalog/' + sf + '/artists/' + encodeURIComponent(catalogId) + '?include=albums&extend=artistBio,bornOrFormed,origin')
+          .catch(() => getApple('/v1/catalog/' + sf + '/artists/' + encodeURIComponent(catalogId) + '?include=albums')),
+        getApple('/v1/catalog/' + sf + '/artists/' + encodeURIComponent(catalogId) + '/view/top-songs?limit=25').catch(() => ({ data: [] }))
+      ]);
+      onProgress(0.88);
+      const artRes = artResp?.data?.[0];
+      const normArtist = artRes ? normalizeAppleArtist(artRes, false) : Object.assign({}, activeDetail.artist, { id: catalogId });
+      if (cached?.artist?.image) normArtist.image = keepSimilarArtwork(cached.artist.image, normArtist.image);
+      const topIds = importAM(topResp?.data || [], false);
+      const topObjs = topIds.map(id => db.get(id)).filter(Boolean);
+      const albumsList = (artRes?.relationships?.albums?.data || []).map(x => normalizeAppleAlbum(x, false)).filter(Boolean);
+      albumsList.sort((x, y) => String(y.releaseDate || '').localeCompare(String(x.releaseDate || '')));
+
+      const entry = {
+        artist: normArtist,
+        topSongs: topObjs,
+        albums: albumsList,
+        syncedAt: Date.now()
+      };
+      amArtistCache.set(catalogId, entry);
+      amArtistCache.set('name:' + normArtist.name.toLowerCase(), entry);
+      diskCacheSet('art_' + catalogId, entry);
+      diskCacheSet('art_name:' + normArtist.name.toLowerCase(), entry);
+      onProgress(1);
+
+      if (page === 'artistDetail' && activeDetail && (activeDetail.id === key || activeDetail.id === catalogId || activeDetail.artist.name.toLowerCase() === normArtist.name.toLowerCase())) {
+        activeDetail.id = catalogId;
+        activeDetail.artist = normArtist;
+        activeDetail.topSongIds = topIds;
+        activeDetail.albums = albumsList.length ? albumsList : activeDetail.albums;
+        activeDetail.syncedAt = entry.syncedAt;
+        activeDetail.loading = false;
+        activeDetail.syncing = false;
+        render();
+      }
+      if (forceRefresh) note('Artist synchronized');
+    } catch (e) {
       if (page === 'artistDetail' && activeDetail) { activeDetail.loading = false; activeDetail.syncing = false; render(); }
-      return;
     }
-
-    const [artResp, topResp] = await Promise.all([
-      getApple('/v1/catalog/' + sf + '/artists/' + encodeURIComponent(catalogId) + '?include=albums&extend=artistBio,bornOrFormed,origin')
-        .catch(() => getApple('/v1/catalog/' + sf + '/artists/' + encodeURIComponent(catalogId) + '?include=albums')),
-      getApple('/v1/catalog/' + sf + '/artists/' + encodeURIComponent(catalogId) + '/view/top-songs?limit=25').catch(() => ({ data: [] }))
-    ]);
-    const artRes = artResp?.data?.[0];
-    const normArtist = artRes ? normalizeAppleArtist(artRes, false) : Object.assign({}, activeDetail.artist, { id: catalogId });
-    const topIds = importAM(topResp?.data || [], false);
-    const topObjs = topIds.map(id => db.get(id)).filter(Boolean);
-    const albumsList = (artRes?.relationships?.albums?.data || []).map(x => normalizeAppleAlbum(x, false)).filter(Boolean);
-    // Sort albums newest first
-    albumsList.sort((x, y) => String(y.releaseDate || '').localeCompare(String(x.releaseDate || '')));
-
-    const entry = {
-      artist: normArtist,
-      topSongs: topObjs,
-      albums: albumsList,
-      syncedAt: Date.now()
-    };
-    amArtistCache.set(catalogId, entry);
-    amArtistCache.set('name:' + normArtist.name.toLowerCase(), entry);
-    diskCacheSet('art_' + catalogId, entry);
-    diskCacheSet('art_name:' + normArtist.name.toLowerCase(), entry);
-
-    if (page === 'artistDetail' && activeDetail && (activeDetail.id === key || activeDetail.id === catalogId || activeDetail.artist.name.toLowerCase() === normArtist.name.toLowerCase())) {
-      activeDetail.id = catalogId;
-      activeDetail.artist = normArtist;
-      activeDetail.topSongIds = topIds;
-      activeDetail.albums = albumsList.length ? albumsList : activeDetail.albums;
-      activeDetail.syncedAt = entry.syncedAt;
-      activeDetail.loading = false;
-      activeDetail.syncing = false;
-      render();
-    }
-  } catch (e) {
-    if (page === 'artistDetail' && activeDetail) { activeDetail.loading = false; activeDetail.syncing = false; render(); }
-  }
+  });
 }
 
 async function loadArtistAllSongs(reset = false) {
@@ -1542,7 +1849,7 @@ function renderSettingsHtml() {
       '<div class="line" style="flex-wrap:wrap">' +
       btn('sync', 'Force resync library', 'syncAM(false)', 'secondary', 'Force resync library') +
       btn('folder', 'Open data folder', "send('openDataDir')", 'secondary', 'Open data folder') +
-      btn('trash', 'Clear metadata & artwork cache', "confirmDo('Clear cache?','This clears cached playlists, album/artist views, lyrics, and cached cover thumbnails. Your downloaded songs and logins stay intact.',()=>{amPlaylistCache.clear();amAlbumCache.clear();amArtistCache.clear();lyricsCache.clear();send('cacheClear')})", 'danger-btn', 'Clear cache') +
+      btn('trash', 'Clear metadata & artwork cache', "confirmDo('Clear cache?','This clears cached Home feeds, playlists, album/artist views, lyrics, and cached cover thumbnails. Your downloaded songs and logins stay intact.',()=>{homeCache.clear();chartsCache.clear();amPlaylistCache.clear();amAlbumCache.clear();amArtistCache.clear();lyricsCache.clear();send('cacheClear')})", 'danger-btn', 'Clear cache') +
       '</div></div>';
   } else if (settingsTab === 'appearance') {
     const ui = ensureUiSettings();
@@ -1568,8 +1875,9 @@ function renderSettingsHtml() {
         '<button class="choice-card ' + (ui.progressStyle === id ? 'on' : '') + '" onclick="setUiOption(\'progressStyle\',\'' + id + '\')"><b>' + esc(label) + '</b><span class="by">' + esc(desc) + '</span></button>'
       ).join('') + '</div></div>';
 
-    panel += '<div class="settings-card"><h3>Bottom Player Bar</h3>' +
-      '<div class="switch-row" onclick="setUiOption(\'miniBackdrop\',!S.ui.miniBackdrop)"><div><b>Artwork-tinted bottom player</b><div class="by">Subtle animated cover-color mesh behind the persistent bottom player bar</div></div><div class="switch ' + (ui.miniBackdrop ? 'on' : '') + '"></div></div>' +
+    panel += '<div class="settings-card"><h3>Floating Mini-Player</h3>' +
+      '<div class="switch-row" onclick="setUiOption(\'autoHideMiniPlayer\',!S.ui.autoHideMiniPlayer)"><div><b>Auto-hide floating player while scrolling</b><div class="by">Smoothly slides the floating mini-player out of the way while scrolling lists and reappears after scrolling stops, like Takt</div></div><div class="switch ' + (ui.autoHideMiniPlayer ? 'on' : '') + '"></div></div>' +
+      '<div class="switch-row" onclick="setUiOption(\'miniBackdrop\',!S.ui.miniBackdrop)"><div><b>Artwork-tinted floating player</b><div class="by">Subtle animated cover-color mesh behind the floating mini-player bar</div></div><div class="switch ' + (ui.miniBackdrop ? 'on' : '') + '"></div></div>' +
       '<div class="soundSlider"><div class="line"><span>Tint intensity</span><div class="spacer"></div><output>' + Math.round(ui.miniIntensity) + '%</output></div>' +
       '<input type="range" min="15" max="100" value="' + ui.miniIntensity + '" style="--pct:' + ((ui.miniIntensity - 15) / 85 * 100) + '%" oninput="S.ui.miniIntensity=+this.value;this.closest(\'.soundSlider\').querySelector(\'output\').textContent=this.value+\'%\';this.style.setProperty(\'--pct\',((+this.value-15)/85*100)+\'%\')" onchange="save()"></div></div>';
   } else {
@@ -1706,20 +2014,18 @@ function cloudEvent(m) {
       if (m.storefront) { storefront = m.storefront; accountInfo.storefront = m.storefront; }
       if (typeof m.subscriptionActive === 'boolean') accountInfo.subscriptionActive = m.subscriptionActive;
       if (m.savedAt) accountInfo.savedAt = m.savedAt;
-      updateSyncButton();
-      // Only refresh in background if library cache is empty or stale (> 30m) — NEVER hijack view!
+      if (page === 'home') loadHome(false, true);
       if (!amSongs.length || !isCacheFresh(amLibrarySyncedAt)) {
         syncAM(true);
       } else {
         nav();
-        if (page === 'settings' || page === 'apple') render();
+        if (page === 'settings' || page === 'apple' || page === 'home') render();
       }
       return;
     case 'sessionOffline':
       connected = false;
       accountInfo.verified = false;
       if (m.savedAt) accountInfo.savedAt = m.savedAt;
-      updateSyncButton();
       return;
     case 'connected':
       connected = configured = true;
@@ -1728,14 +2034,15 @@ function cloudEvent(m) {
       if (typeof m.subscriptionActive === 'boolean') accountInfo.subscriptionActive = m.subscriptionActive;
       if (m.savedAt) accountInfo.savedAt = m.savedAt;
       syncAM(false);
-      if (page === 'apple') render();
+      loadHome(true, true);
+      if (page === 'apple' || page === 'home') render();
       return;
     case 'disconnected':
     case 'authExpired': {
       serial++; session++; connected = configured = false; progress = storefront = '';
       accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
       amSongs = []; amLists = []; amAlbums = []; amArtists = []; amLibrarySyncedAt = 0;
-      amPlaylistCache.clear(); amAlbumCache.clear(); amArtistCache.clear();
+      homeCache.clear(); chartsCache.clear(); amPlaylistCache.clear(); amAlbumCache.clear(); amArtistCache.clear();
       const t = track();
       if (t && !t.nativeLocal && !getDownloadedTrack(t)) {
         serial++; am('stop'); remote.paused = true; remote.quality = null; current = ''; S.idx = -1;
