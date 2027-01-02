@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -167,7 +168,7 @@ partial class Vellune {
   }catch{}
   return null;
  }
- async Task<AppleWebCheck> CheckAppleWebSession(bool announce,bool isResume){
+ async Task<AppleWebCheck> CheckAppleWebSession(bool announce,bool isResume,bool deferSubscription=false){
   var result=new AppleWebCheck();
   AppleWebSession session=LoadAppleWebSession();
   if(session==null)return result;
@@ -177,6 +178,32 @@ partial class Vellune {
    UpdateAppleWebDeveloperToken(session.MediaUserToken,reply.DeveloperToken);
    result.State="valid";
    result.Storefront=ParseStorefrontId(reply.Body);
+   if(isResume&&deferSubscription){
+    if(announce){
+     Send(new{
+      kind="sessionResumed",
+      storefront=result.Storefront,
+      subscriptionActive=(bool?)null,
+      savedAt=result.SavedAt
+     });
+    }
+    var freshSess=LoadAppleWebSession();
+    string sfCopy=result.Storefront;
+    long savedCopy=result.SavedAt;
+    if(freshSess!=null){
+     _=Task.Run(async ()=>{
+      try{
+       var subReply=await RunWebGetAsync("/v1/me/account?meta=subscription",freshSess);
+       if(subReply.Ok){
+        UpdateAppleWebDeveloperToken(freshSess.MediaUserToken,subReply.DeveloperToken);
+        bool? subAct=ParseSubscriptionActive(subReply.Body);
+        Send(new{kind="accountInfo",signedIn=true,verified=true,storefront=sfCopy,subscriptionActive=subAct,savedAt=savedCopy,error=""});
+       }
+      }catch{}
+     });
+    }
+    return result;
+   }
    try{
     var subReply=await RunWebGetAsync("/v1/me/account?meta=subscription",session);
     if(subReply.Ok){
@@ -209,7 +236,21 @@ partial class Vellune {
  async void ResumeAppleWebSessionLater(){
   try{
    await appleWebGate.WaitAsync();
-   try{if(HasAppleWebSession())await CheckAppleWebSession(true,true);}finally{appleWebGate.Release();}
+   try{
+    if(!HasAppleWebSession())return;
+    var first=await CheckAppleWebSession(false,true,true);
+    if(first.State=="valid"){
+     Send(new{kind="sessionResumed",storefront=first.Storefront,subscriptionActive=first.SubscriptionActive,savedAt=first.SavedAt});
+     return;
+    }
+    if(first.State=="invalid"){
+     Send(new{kind="authExpired",text="Apple Music web session expired. Connect Apple Music again to refresh your library."});
+     return;
+    }
+    // Transient startup failure — retry once automatically before falling back to offline mode
+    await Task.Delay(1800);
+    if(HasAppleWebSession())await CheckAppleWebSession(true,true,true);
+   }finally{appleWebGate.Release();}
   }catch{}
  }
  async Task SendAccountInfo(){
@@ -626,6 +667,66 @@ partial class Vellune {
   }
  }
 
+ async Task SetAppleFavoriteAsync(Dictionary<string,object> m){
+  string reqId=Str(m,"id");
+  string catalogId=Str(m,"song").Trim();
+  string libraryId=Str(m,"libraryId").Trim();
+  bool favorited=Flag(m,"favorited");
+  AppleWebSession session=LoadAppleWebSession();
+  if(session==null){
+   Send(new{kind="favoriteResult",id=reqId,ok=false,error="Not signed in to Apple Music."});
+   return;
+  }
+  if(String.IsNullOrEmpty(session.DeveloperToken)){
+   var probe=await RunWebGetAsync("/v1/me/storefront",session);
+   if(probe.Ok&&!String.IsNullOrEmpty(probe.DeveloperToken)){
+    UpdateAppleWebDeveloperToken(session.MediaUserToken,probe.DeveloperToken);
+    session=LoadAppleWebSession()??session;
+   }
+  }
+  if(String.IsNullOrEmpty(session.DeveloperToken)){
+   Send(new{kind="favoriteResult",id=reqId,ok=false,error="Missing Apple Music developer token."});
+   return;
+  }
+  var paths=new List<string>();
+  if(Regex.IsMatch(catalogId,"^[0-9]+$"))paths.Add("/v1/me/ratings/songs/"+catalogId);
+  if(Regex.IsMatch(libraryId,"^[A-Za-z0-9._-]+$"))paths.Add("/v1/me/ratings/library-songs/"+Uri.EscapeDataString(libraryId));
+  if(paths.Count==0){
+   Send(new{kind="favoriteResult",id=reqId,ok=false,error="No Apple Music song ID."});
+   return;
+  }
+  string lastErr="";
+  for(int i=0;i<paths.Count;i++){
+   string apiUrl="https://amp-api.music.apple.com"+paths[i];
+   try{
+    using(var req=new HttpRequestMessage(favorited?HttpMethod.Put:HttpMethod.Delete,apiUrl)){
+     req.Headers.TryAddWithoutValidation("Authorization","Bearer "+session.DeveloperToken);
+     req.Headers.TryAddWithoutValidation("Origin","https://music.apple.com");
+     req.Headers.TryAddWithoutValidation("Referer","https://music.apple.com/");
+     req.Headers.TryAddWithoutValidation("Cookie","media-user-token="+session.MediaUserToken);
+     req.Headers.TryAddWithoutValidation("media-user-token",session.MediaUserToken);
+     req.Headers.TryAddWithoutValidation("Music-User-Token",session.MediaUserToken);
+     req.Headers.TryAddWithoutValidation("Accept","application/json");
+     if(favorited){
+      req.Content=new StringContent("{\"type\":\"ratings\",\"attributes\":{\"value\":1}}",Encoding.UTF8,"application/json");
+     }
+     using(var resp=await sharedHttp.SendAsync(req)){
+      int code=(int)resp.StatusCode;
+      if(resp.IsSuccessStatusCode||(code==404&&!favorited&&i==paths.Count-1)){
+       Send(new{kind="favoriteResult",id=reqId,ok=true,error=""});
+       return;
+      }
+      if(code==404&&i<paths.Count-1)continue;
+      lastErr="Apple Music returned HTTP "+code;
+     }
+    }
+   }catch(Exception ex){
+    lastErr=ex.Message;
+   }
+  }
+  Send(new{kind="favoriteResult",id=reqId,ok=false,error=lastErr});
+ }
+
  async Task AppleRequest(string request){
   var m=ParseJsonDict(request);
   var cmd=Str(m,"cmd");
@@ -633,6 +734,7 @@ partial class Vellune {
   if(cmd=="forget"){DisconnectAppleWeb();return;}
   if(cmd=="accountInfo"){await SendAccountInfo();return;}
   if(cmd=="lyrics"){await FetchLyricsAsync(m);return;}
+  if(cmd=="setFavorite"){await SetAppleFavoriteAsync(m);return;}
   if(cmd=="nativeStatus"){await RefreshNativeStatus();return;}
   if(cmd=="nativeLogin"){await StartNativeLogin(Str(m,"username"),Str(m,"password"));return;}
   if(cmd=="nativeLoginCode"){SendNativeLoginCode(Str(m,"code"));return;}
@@ -657,6 +759,12 @@ partial class Vellune {
     if(!(path.StartsWith("/v1/me/")||path.StartsWith("/v1/catalog/"))||path.Contains("..")||path.Contains("\\")||path.Contains("#"))throw new Exception("Invalid library path.");
     var reply=await RunWebGetAsync(path,session);
     if(!reply.Ok){
+     // Apple Music returns HTTP 404 on /v1/me/ratings/* when none of the queried IDs have ratings yet
+     if(reply.Status==404&&path.StartsWith("/v1/me/ratings/")){
+      UpdateAppleWebDeveloperToken(session.MediaUserToken,reply.DeveloperToken);
+      Send(new{kind="response",id=id,body="{\"data\":[]}"});
+      return;
+     }
      string message=reply.Status==401||reply.Status==403?"Apple Music web session expired. Reconnect Apple Music to continue.":reply.Error;
      Send(new{kind="response",id=id,error=message});
      return;

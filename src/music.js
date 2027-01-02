@@ -50,7 +50,8 @@ const icons = {
   info: 'M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20ZM12 16v-4M12 8h.01',
   trash: 'M3 6h18M8 6V4h8v2M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14',
   check: 'M5 13l4 4L19 7',
-  sidebar: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM9 3v18'
+  sidebar: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM9 3v18',
+  sparkles: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9ZM19 3v4M17 5h4M5 17v4M3 19h4'
 };
 
 const icon = (n, fill = false) =>
@@ -61,7 +62,7 @@ const icon = (n, fill = false) =>
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const btn = (i, t, fn, cls = '', label = '') =>
   '<button class="' + cls + '" title="' + esc(t) + '" aria-label="' + esc(t) + '" onclick="' + fn + '">' +
-  icon(i, (cls.includes('on') || cls.includes('loved')) && i === 'heart') + label + '</button>';
+  icon(i, /(?:^|\s)(?:on|loved)(?:\s|$)/.test(cls) && i === 'heart') + label + '</button>';
 const time = s => {
   const n = Math.max(0, Math.floor(Number(s) || 0));
   return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
@@ -158,12 +159,13 @@ let S = {
 };
 let db = new Map();
 let downloadedBySong = new Map();
-let appInfo = { version: '0.8.2', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
+let appInfo = { version: '0.8.3', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
 let accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
 let cacheStatsData = null;
 
-let connected = false, configured = false, syncingLibrary = false;
+let connected = false, configured = false, syncingLibrary = false, resumingSession = false;
 let amLists = [], amSongs = [], amAlbums = [], amArtists = [];
+let amFavCatalogIds = new Set(), amFavLibraryIds = new Set(), favCheckedKeys = new Set(), favPending = new Map();
 let amLibrarySyncedAt = 0;
 let amPlaylistCache = new Map(); // id -> { syncedAt, ids, tracks, name, description, curator, artwork }
 let amAlbumCache = new Map();    // id -> { syncedAt, album, tracks, catalogTracks, fullLoaded }
@@ -237,14 +239,21 @@ function reconcilePlaylistsList(oldLists, freshLists) {
 function updateSyncProgressBar() {
   const bar = $('syncProgressLine'), fill = $('syncProgressFill');
   if (!bar || !fill) return;
-  if (!activeSyncTasks.size) {
+  if (!activeSyncTasks.size && !resumingSession) {
     bar.hidden = true;
+    bar.classList.remove('indeterminate');
     fill.style.width = '0%';
     return;
   }
+  bar.hidden = false;
+  if (!activeSyncTasks.size && resumingSession) {
+    bar.classList.add('indeterminate');
+    fill.style.width = '38%';
+    return;
+  }
+  bar.classList.remove('indeterminate');
   let maxP = 0.08;
   for (const t of activeSyncTasks.values()) maxP = Math.max(maxP, t.progress || 0.08);
-  bar.hidden = false;
   fill.style.width = Math.round(clamp(maxP, 0.06, 1) * 100) + '%';
 }
 function startSyncTask(key, label, fn) {
@@ -426,16 +435,37 @@ function collectionDownloadCounts(rows) {
   }
   return { total, saved, inProgress, allDone: total > 0 && saved === total };
 }
+function trackInlineQualityHtml(t) {
+  if (!t) return '';
+  const info = getTrackDownloadState(t);
+  if (info.state === 'done') {
+    const tag = S.showDownloadQualityBadge ? formatDownloadQualityTag(info.entry) : '';
+    const isHiRes = info.entry && (info.entry.actualQuality === 'hires' || (Number(info.entry.sampleRate) || 0) > 48000);
+    const tip = 'Downloaded · ' + formatDownloadQualityTag(info.entry) + (info.entry && info.entry.bytes ? ' · ' + formatBytes(info.entry.bytes) : '');
+    return '<span class="row-q-meta" title="' + esc(tip) + '">' +
+      '<span class="row-q-dl-ic">' + icon('dlDone') + '</span>' +
+      (tag ? '<span class="row-q-chip' + (isHiRes ? ' hires' : '') + '">' + esc(tag) + '</span>' : '') +
+      '</span>';
+  }
+  const traits = Array.isArray(t.audioTraits) ? t.audioTraits : [];
+  if (traits.includes('hi-res-lossless')) {
+    return '<span class="row-q-meta" title="Apple Music Hi-Res Lossless"><span class="row-q-chip hires">Hi-Res</span></span>';
+  }
+  if (traits.includes('lossless')) {
+    return '<span class="row-q-meta" title="Apple Music Lossless"><span class="row-q-chip">Lossless</span></span>';
+  }
+  if (traits.includes('atmos')) {
+    return '<span class="row-q-meta" title="Dolby Atmos"><span class="row-q-chip">Atmos</span></span>';
+  }
+  return '';
+}
 function trackDownloadCellHtml(t, rowIndex) {
   if (!t) return '<span class="dl-cell"></span>';
   if (!t.apple && !t.nativeLocal) return '<span class="dl-cell"></span>';
   const songAttr = t.song ? ' data-dl-song="' + esc(t.song) + '" data-row-idx="' + rowIndex + '"' : '';
   const info = getTrackDownloadState(t);
   if (info.state === 'done') {
-    const tag = S.showDownloadQualityBadge ? formatDownloadQualityTag(info.entry) : '';
-    const tip = 'Downloaded · ' + formatDownloadQualityTag(info.entry) + (info.entry && info.entry.bytes ? ' · ' + formatBytes(info.entry.bytes) : '');
-    return '<span class="dl-cell"' + songAttr + ' title="' + esc(tip) + '">' +
-      '<span class="dl-saved' + (tag ? '' : ' compact') + '">' + icon('dlDone') + (tag ? '<span>' + esc(tag) + '</span>' : '') + '</span></span>';
+    return '<span class="dl-cell"' + songAttr + '></span>';
   }
   if (info.state === 'downloading') {
     const pct = Math.round((info.progress || 0) * 100);
@@ -586,6 +616,8 @@ function restoreAppleCache(raw) {
     amLibrarySyncedAt = Number(cache.syncedAt) || 0;
     if (cache.storefront) { storefront = cache.storefront; accountInfo.storefront = cache.storefront; }
     if (typeof cache.subscriptionActive === 'boolean') accountInfo.subscriptionActive = cache.subscriptionActive;
+    if (Array.isArray(cache.favCatalogIds)) amFavCatalogIds = new Set(cache.favCatalogIds.map(String));
+    if (Array.isArray(cache.favLibraryIds)) amFavLibraryIds = new Set(cache.favLibraryIds.map(String));
     if (cache.playlistMeta && typeof cache.playlistMeta === 'object') {
       for (const l of amLists) {
         const pm = l && l.id ? cache.playlistMeta[l.id] : null;
@@ -617,9 +649,127 @@ function saveAppleCache() {
       lists: amLists,
       albums: amAlbums,
       artists: amArtists,
+      favCatalogIds: [...amFavCatalogIds],
+      favLibraryIds: [...amFavLibraryIds],
       playlistMeta
     }));
   } catch {}
+}
+
+// ---- Apple Music Favorites Synchronization (Ratings API, matching Takt) ----
+function trackLibraryId(t) {
+  if (!t || !t.id) return '';
+  return String(t.id).startsWith('am_i.') ? String(t.id).slice(3) : '';
+}
+function isTrackFavorited(tOrId) {
+  const t = typeof tOrId === 'string' ? db.get(tOrId) : tOrId;
+  if (!t) return typeof tOrId === 'string' ? S.fav.includes(tOrId) : false;
+  if (S.fav.includes(t.id)) return true;
+  if (t.song && amFavCatalogIds.has(String(t.song))) return true;
+  const libId = trackLibraryId(t);
+  if (libId && amFavLibraryIds.has(libId)) return true;
+  return false;
+}
+function allFavoritedTracks() {
+  const localFavIds = new Set(S.fav);
+  const candidates = [];
+  for (const id of S.fav) {
+    const t = db.get(id);
+    if (t) candidates.push(t);
+  }
+  for (const t of db.values()) {
+    if (!t || localFavIds.has(t.id)) continue;
+    if (isTrackFavorited(t)) candidates.push(t);
+  }
+  return deduplicateTracks(candidates);
+}
+async function refreshAppleFavorites(tracksList, force = false) {
+  if (!connected || !Array.isArray(tracksList) || !tracksList.length) return;
+  const catIds = [];
+  const libIds = [];
+  const seenC = new Set(), seenL = new Set();
+  for (const t of tracksList) {
+    if (!t) continue;
+    const c = t.song && /^\d+$/.test(String(t.song)) ? String(t.song) : '';
+    const l = trackLibraryId(t);
+    if (c && !seenC.has(c) && (force || !favCheckedKeys.has('c:' + c))) { seenC.add(c); catIds.push(c); }
+    if (l && !seenL.has(l) && (force || !favCheckedKeys.has('l:' + l))) { seenL.add(l); libIds.push(l); }
+  }
+  if (!catIds.length && !libIds.length) return;
+
+  let changed = false;
+  const chunkArr = (arr, n) => { const out = []; for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n)); return out; };
+
+  const catChunks = chunkArr(catIds, 50);
+  const libChunks = chunkArr(libIds, 50);
+  await runWithConcurrency(catChunks, 3, async batch => {
+    try {
+      const r = await getApple('/v1/me/ratings/songs?ids=' + encodeURIComponent(batch.join(',')));
+      const ratedMap = new Map();
+      for (const item of (r?.data || [])) {
+        if (item && item.id) ratedMap.set(String(item.id), Number(item.attributes?.value) || 0);
+      }
+      for (const id of batch) {
+        favCheckedKeys.add('c:' + id);
+        const liked = ratedMap.get(id) === 1;
+        if (liked && !amFavCatalogIds.has(id)) { amFavCatalogIds.add(id); changed = true; }
+        else if (!liked && amFavCatalogIds.has(id)) { amFavCatalogIds.delete(id); changed = true; }
+      }
+    } catch {}
+  });
+  await runWithConcurrency(libChunks, 3, async batch => {
+    try {
+      const r = await getApple('/v1/me/ratings/library-songs?ids=' + encodeURIComponent(batch.join(',')));
+      const ratedMap = new Map();
+      for (const item of (r?.data || [])) {
+        if (item && item.id) ratedMap.set(String(item.id), Number(item.attributes?.value) || 0);
+      }
+      for (const id of batch) {
+        favCheckedKeys.add('l:' + id);
+        const liked = ratedMap.get(id) === 1;
+        if (liked && !amFavLibraryIds.has(id)) { amFavLibraryIds.add(id); changed = true; }
+        else if (!liked && amFavLibraryIds.has(id)) { amFavLibraryIds.delete(id); changed = true; }
+      }
+    } catch {}
+  });
+
+  if (changed) {
+    saveAppleCache();
+    if (typeof nav === 'function') nav();
+    if (typeof syncPlayingRows === 'function') syncPlayingRows();
+    if (typeof player === 'function') player();
+    if (page === 'heart' && typeof render === 'function') render();
+  }
+}
+function syncFavoriteToApple(t, wantFav) {
+  if (!t) return;
+  const c = t.song && /^\d+$/.test(String(t.song)) ? String(t.song) : '';
+  const l = trackLibraryId(t);
+  // Keep S.fav and Apple favorite sets in complete sync across all copies of this song (am_i.* & dl_*)
+  if (wantFav) {
+    if (!S.fav.includes(t.id)) S.fav = [t.id, ...S.fav];
+    if (c) { amFavCatalogIds.add(c); favCheckedKeys.add('c:' + c); }
+    if (l) { amFavLibraryIds.add(l); favCheckedKeys.add('l:' + l); }
+  } else {
+    S.fav = S.fav.filter(id => {
+      if (id === t.id) return false;
+      const other = db.get(id);
+      if (other && c && String(other.song || '') === c) return false;
+      if (other && l && trackLibraryId(other) === l) return false;
+      return true;
+    });
+    if (c) { amFavCatalogIds.delete(c); favCheckedKeys.add('c:' + c); }
+    if (l) { amFavLibraryIds.delete(l); favCheckedKeys.add('l:' + l); }
+  }
+  saveAppleCache();
+  if (connected && (c || l)) {
+    const reqId = 'fav' + (++requestId);
+    favPending.set(reqId, (ok, err) => {
+      if (!ok && err) note('Could not sync favorite to Apple Music: ' + err);
+    });
+    am('setFavorite', { id: reqId, song: c, libraryId: l, favorited: wantFav });
+    setTimeout(() => favPending.delete(reqId), 15000);
+  }
 }
 
 // ---- Apple Music & Helper Bridge ----
@@ -821,6 +971,9 @@ async function syncAM(silent = false) {
       }
       amLibrarySyncedAt = Date.now();
       saveAppleCache();
+      onProgress(0.96);
+      const libTrackObjs = amSongs.map(id => db.get(id)).filter(Boolean);
+      refreshAppleFavorites(libTrackObjs, true);
       onProgress(1);
       progress = '';
       if (!silent) note('Synced ' + amSongs.length + ' songs, ' + amAlbums.length + ' albums & ' + amLists.length + ' playlists');
@@ -941,6 +1094,7 @@ async function loadHome(force = false, silent = false) {
       };
       homeCache.set(sf, data);
       diskCacheSet(cacheKey, data);
+      refreshAppleFavorites([...topSongs, ...recentlyPlayed], false);
       onProgress(1);
       if (page === 'home') render();
       if (force && !silent) note('Home synchronized');
@@ -1030,6 +1184,7 @@ async function openAMPlaylist(indexOrId, forceRefresh = false) {
   };
   go('amPlaylist', plId);
 
+  if (cached && connected) refreshAppleFavorites(cached.tracks, false);
   const shouldFetch = forceRefresh || !cached || (connected && !isCacheFresh(cached.syncedAt));
   if (!shouldFetch || !connected) return;
 
@@ -1065,6 +1220,7 @@ async function openAMPlaylist(indexOrId, forceRefresh = false) {
         saveAppleCache();
       }
       onProgress(1);
+      refreshAppleFavorites(trackObjs, forceRefresh);
       if (page === 'amPlaylist' && activeDetail && activeDetail.id === plId) {
         activeDetail.ids = ids;
         activeDetail.artwork = artFinal;
@@ -1135,6 +1291,9 @@ async function openAlbumDetail(albumObjOrName, forceRefresh = false) {
   };
   go('albumDetail', key);
 
+  if (connected && activeDetail.ids.length) {
+    refreshAppleFavorites(activeDetail.ids.map(id => db.get(id)).filter(Boolean), false);
+  }
   if (album.isLocalOnly || !connected) return;
   const shouldFetch = forceRefresh || !cached || !isCacheFresh(cached.syncedAt);
   if (!shouldFetch) return;
@@ -1180,6 +1339,7 @@ async function openAlbumDetail(albumObjOrName, forceRefresh = false) {
       amAlbumCache.set(key, entry);
       diskCacheSet('alb_' + key, entry);
       onProgress(1);
+      refreshAppleFavorites(tracksObjs, forceRefresh);
       if (page === 'albumDetail' && activeDetail && activeDetail.id === key) {
         activeDetail.album = normAlbum;
         activeDetail.ids = ids;
@@ -1385,6 +1545,7 @@ async function openArtistDetail(artistObjOrName, forceRefresh = false) {
       diskCacheSet('art_' + catalogId, entry);
       diskCacheSet('art_name:' + normArtist.name.toLowerCase(), entry);
       onProgress(1);
+      refreshAppleFavorites(topObjs, false);
 
       if (page === 'artistDetail' && activeDetail && (activeDetail.id === key || activeDetail.id === catalogId || activeDetail.artist.name.toLowerCase() === normArtist.name.toLowerCase())) {
         activeDetail.id = catalogId;
@@ -1450,6 +1611,7 @@ async function searchAM(q) {
       playlists: (res.playlists?.data || []),
       loading: false
     };
+    refreshAppleFavorites(searchState.songs.map(id => db.get(id)).filter(Boolean), false);
     if (page === 'amsearch') render();
   } catch (e) {
     searchState.loading = false;
@@ -1711,25 +1873,196 @@ function setAuroraStyle(style) {
   }
   d.enabled = true; save(); applySound(); if (page === 'settings') render(); player();
 }
+function formatBandHz(hz) { return hz >= 1000 ? (hz / 1000) + 'k' : String(hz); }
+function setSoundBandValue(section, index, val) {
+  const d = ensureSound();
+  const lo = section === 'aurora' ? -9 : -10;
+  const hi = section === 'aurora' ? 9 : 10;
+  const rounded = Math.round(clamp(val, lo, hi));
+  if (d[section].eq[index] === rounded) return;
+  d[section].eq[index] = rounded;
+  if (section === 'aurora' && d.aurora.style !== 'original') d.aurora.style = 'custom';
+  d.enabled = true;
+  applySound();
+  updateEqFaderVisual(section, index, rounded, lo, hi);
+  drawEqResponseGraph();
+  player();
+}
+function updateEqFaderVisual(section, index, val, lo, hi) {
+  const col = document.querySelector('.eq-col[data-sec="' + section + '"][data-idx="' + index + '"]');
+  if (!col) return;
+  const dbEl = col.querySelector('.eq-db');
+  const fillEl = col.querySelector('.eq-fill');
+  const thumbEl = col.querySelector('.eq-thumb');
+  const pct = ((val - lo) / (hi - lo)) * 100; // 0 = bottom (-9), 50 = center (0), 100 = top (+9)
+  if (dbEl) {
+    dbEl.textContent = (val > 0 ? '+' : '') + val;
+    dbEl.classList.toggle('nonzero', val !== 0);
+  }
+  if (fillEl) {
+    if (val >= 0) {
+      fillEl.style.bottom = '50%';
+      fillEl.style.top = (100 - pct) + '%';
+    } else {
+      fillEl.style.top = '50%';
+      fillEl.style.bottom = pct + '%';
+    }
+  }
+  if (thumbEl) thumbEl.style.bottom = 'calc(' + pct + '% - 8px)';
+}
+function startEqFaderDrag(e, section, index, lo, hi) {
+  e.preventDefault();
+  const trackEl = e.currentTarget;
+  const applyPointer = ev => {
+    const rect = trackEl.getBoundingClientRect();
+    const frac = clamp(1 - (ev.clientY - rect.top) / rect.height, 0, 1);
+    setSoundBandValue(section, index, lo + frac * (hi - lo));
+  };
+  applyPointer(e);
+  const onMove = ev => applyPointer(ev);
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    save();
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+}
+function eqFaderHtml(section, index, hz, val, lo, hi) {
+  const pct = ((val - lo) / (hi - lo)) * 100;
+  const fillStyle = val >= 0
+    ? 'bottom:50%;top:' + (100 - pct).toFixed(1) + '%'
+    : 'top:50%;bottom:' + pct.toFixed(1) + '%';
+  return '<div class="eq-col" data-sec="' + section + '" data-idx="' + index + '">' +
+    '<span class="eq-db' + (val !== 0 ? ' nonzero' : '') + '">' + (val > 0 ? '+' : '') + Math.round(val) + '</span>' +
+    '<div class="eq-fader-track" title="Drag to adjust · Double-click to reset to 0 dB" ' +
+      'onpointerdown="startEqFaderDrag(event,\'' + section + '\',' + index + ',' + lo + ',' + hi + ')" ' +
+      'ondblclick="setSoundBandValue(\'' + section + '\',' + index + ',0);save()">' +
+      '<div class="eq-rail"></div>' +
+      '<div class="eq-zero-tick"></div>' +
+      '<div class="eq-fill" style="' + fillStyle + '"></div>' +
+      '<div class="eq-thumb" style="bottom:calc(' + pct.toFixed(1) + '% - 8px)"></div>' +
+    '</div>' +
+    '<span class="eq-hz">' + esc(formatBandHz(hz)) + '</span>' +
+    '</div>';
+}
+function resetEqBands(section) {
+  const d = ensureSound();
+  d[section].eq = d[section].eq.map(() => 0);
+  save(); applySound(); if (page === 'settings') render(); player();
+}
+function resetSoundEngine() {
+  const d = ensureSound();
+  const fresh = newSoundSettings();
+  if (d.mode === 'aurora') d.aurora = fresh.aurora;
+  else d.classic = fresh.classic;
+  save(); applySound(); if (page === 'settings') render(); player();
+}
+function drawEqResponseGraph() {
+  const cv = $('eqResponseCanvas');
+  if (!cv) return;
+  const rect = cv.getBoundingClientRect();
+  const w = Math.max(200, Math.round(rect.width || 560)), h = Math.max(96, Math.round(rect.height || 120));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, w, h);
+
+  const d = ensureSound();
+  const isAurora = d.mode === 'aurora';
+  const gains = isAurora ? auroraGains() : classicGains();
+  const centers = isAurora ? SOUND_AURORA_BANDS : SOUND_CLASSIC_BANDS;
+  const maxGain = Math.max(0, ...gains);
+  const preamp = maxGain ? -(maxGain * (isAurora ? 0.7 : 1) + 0.2) : 0;
+  const preampOut = $('eqPreampReadout');
+  if (preampOut) preampOut.textContent = 'Preamp ' + preamp.toFixed(1) + ' dB';
+
+  const padX = 12, padY = 12;
+  const plotW = w - padX * 2, plotH = h - padY * 2;
+  const midY = padY + plotH / 2;
+  const scaleDb = 12;
+
+  // Grid lines (+12, +6, 0, -6, -12 dB)
+  for (let i = 0; i <= 4; i++) {
+    const y = padY + (plotH * i) / 4;
+    g.strokeStyle = i === 2 ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.07)';
+    g.lineWidth = i === 2 ? 1.5 : 1;
+    g.beginPath(); g.moveTo(padX, y); g.lineTo(w - padX, y); g.stroke();
+  }
+  // Vertical frequency grid (20, 200, 2k, 20k)
+  for (const hz of [20, 200, 2000, 20000]) {
+    const x = padX + plotW * (Math.log10(hz / 20) / Math.log10(1000));
+    g.strokeStyle = 'rgba(255,255,255,0.07)';
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, padY); g.lineTo(x, h - padY); g.stroke();
+  }
+
+  // Smooth combined biquad magnitude curve across log frequency 20..20000 Hz
+  const pts = [];
+  const samples = 140;
+  for (let i = 0; i <= samples; i++) {
+    const frac = i / samples;
+    const f = 20 * Math.pow(1000, frac);
+    let dbSum = 0;
+    for (let b = 0; b < centers.length; b++) {
+      const gb = gains[b];
+      if (!gb) continue;
+      const q = isAurora ? 1.4 : (b === 0 || b === 4 ? 0.8 : 1.0);
+      const ratio = f / centers[b];
+      const dLog = Math.log2(ratio);
+      const bell = 1 / (1 + Math.pow(dLog * q * 1.65, 2));
+      dbSum += gb * bell;
+    }
+    const dbClamped = clamp(dbSum, -scaleDb, scaleDb);
+    const x = padX + plotW * frac;
+    const y = midY - (dbClamped / scaleDb) * (plotH / 2);
+    pts.push([x, y]);
+  }
+
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ff7a6b';
+  // Soft gradient fill under curve toward 0 dB centerline
+  g.beginPath();
+  g.moveTo(pts[0][0], midY);
+  for (const [x, y] of pts) g.lineTo(x, y);
+  g.lineTo(pts[pts.length - 1][0], midY);
+  g.closePath();
+  const fillGrad = g.createLinearGradient(0, padY, 0, h - padY);
+  fillGrad.addColorStop(0, accent + '44');
+  fillGrad.addColorStop(0.5, accent + '12');
+  fillGrad.addColorStop(1, accent + '38');
+  g.fillStyle = fillGrad;
+  g.fill();
+
+  // Crisp glowing curve stroke
+  const strokeGrad = g.createLinearGradient(padX, 0, w - padX, 0);
+  strokeGrad.addColorStop(0, accent);
+  strokeGrad.addColorStop(1, '#c4b5fd');
+  g.strokeStyle = strokeGrad;
+  g.lineWidth = 2.5;
+  g.lineJoin = 'round';
+  g.beginPath();
+  pts.forEach(([x, y], i) => { if (i === 0) g.moveTo(x, y); else g.lineTo(x, y); });
+  g.stroke();
+}
+
 function setSoundValue(section, key, value, input) {
   const d = ensureSound(), min = +input.min, max = +input.max;
   d[section][key] = clamp(value, min, max);
-  if (section === 'aurora') d.aurora.style = 'custom';
+  if (section === 'aurora' && d.aurora.style !== 'original') d.aurora.style = 'custom';
   d.enabled = true;
   const out = input.closest('.soundSlider')?.querySelector('output');
   if (out) out.textContent = Math.round(+value) + (input.dataset.unit || '');
   input.style.setProperty('--pct', ((+value - min) / (max - min) * 100) + '%');
-  applySound(); player();
+  applySound(); drawEqResponseGraph(); player();
 }
 function setSoundBand(section, index, value, input) {
   const d = ensureSound(), min = +input.min, max = +input.max;
   d[section].eq[index] = clamp(value, min, max);
-  if (section === 'aurora') d.aurora.style = 'custom';
+  if (section === 'aurora' && d.aurora.style !== 'original') d.aurora.style = 'custom';
   d.enabled = true;
   const out = input.closest('.soundSlider')?.querySelector('output');
   if (out) out.textContent = Math.round(+value) + ' dB';
   input.style.setProperty('--pct', ((+value - min) / (max - min) * 100) + '%');
-  applySound(); player();
+  applySound(); drawEqResponseGraph(); player();
 }
 function chooseQuality(q) {
   if ((q === 'lossless' || q === 'hires') && !native.signedIn) { note('Sign in to Native FairPlay for lossless playback.'); nativeSignIn(); return; }
@@ -1785,7 +2118,6 @@ function renderSettingsHtml() {
       '<div class="kv-row"><span>Session saved</span><span>' + esc(savedStr) + '</span></div>' +
       '<div class="kv-row"><span>Last library sync</span><span>' + esc(formatRelative(amLibrarySyncedAt)) + ' · ' + amSongs.length + ' songs, ' + amLists.length + ' playlists</span></div>' +
       '<div class="line" style="margin-top:4px;flex-wrap:wrap">' +
-      ((connected || configured) ? btn('apple', 'Sign in again', 'setupAM(true)', 'secondary', 'Sign in again') : '') +
       (connected || configured
         ? btn('sync', 'Sync library now', 'syncAM(false)', 'primary', syncingLibrary ? 'Syncing…' : 'Sync library now') +
           btn('close', 'Sign out', "confirmDo('Sign out of Apple Music?','This clears the saved web session and cached web library. Your downloaded audio in Music\\\\Vellune stays intact.',()=>am('forget'))", 'danger-btn', 'Sign out')
@@ -1802,7 +2134,7 @@ function renderSettingsHtml() {
         : '<p class="muted" style="margin:0">Apple only issues Lossless ALAC keys to native apps. Sign in here with your Apple ID (2FA supported) to stream and download ALAC up to 24-bit / 192 kHz.</p>') +
       '<div class="line" style="margin-top:4px">' +
       (!native.available ? '<span class="muted">Restore VelluneHelper.exe next to Vellune.exe.</span>'
-        : native.signedIn ? btn('apple', 'Sign in again', 'nativeSignIn()', 'secondary', 'Sign in again') + btn('close', 'Sign out of FairPlay', 'nativeLogout()', 'danger-btn', 'Sign out of FairPlay')
+        : native.signedIn ? btn('close', 'Sign out of FairPlay', 'nativeLogout()', 'danger-btn', 'Sign out of FairPlay')
         : btn('apple', 'Sign in for FairPlay', 'nativeSignIn()', 'primary', 'Sign in for FairPlay')) +
       '</div></div>';
 
@@ -1845,34 +2177,67 @@ function renderSettingsHtml() {
     }
     panel += '<div>' + btn('info', 'Inspect Active Signal Path', 'openQualityInspector()', 'secondary', 'Inspect Active Signal Path') + '</div></div>';
 
-    panel += '<div class="settings-card"><h3>Sound Enhancement (Classic &amp; Aurora)</h3>' +
-      '<p class="muted" style="margin:0">Vellune\'s Windows implementations of Takt\'s Classic and Aurora sound engines. Live updates apply immediately to active playback.</p>' +
-      '<div class="line" style="flex-wrap:wrap">' +
-      '<button class="' + (d.enabled ? 'primary' : 'secondary') + '" onclick="toggleSound()">' + icon('eq') + 'Sound processing: ' + (d.enabled ? 'On' : 'Off') + '</button>' +
-      '<button class="secondary ' + (d.compareDry ? 'on' : '') + '" onclick="toggleCompareDry()">Compare dry: ' + (d.compareDry ? 'On' : 'Off') + '</button></div>' +
+    const isAuroraV2 = d.aurora.style !== 'original';
+    const engineBadge = d.compareDry ? 'Compare dry' : !d.enabled ? 'Bypassed' : d.mode === 'aurora' ? (isAuroraV2 ? 'Aurora 2.0 · ' + SOUND_AURORA_STYLES[d.aurora.style].label : 'Aurora 1.0') : ('Classic · ' + SOUND_CLASSIC_PRESETS[d.classic.preset].label);
+    panel += '<div class="settings-card">' +
+      '<div class="settings-card-head"><div class="sc-icon">' + icon(d.mode === 'aurora' ? 'sparkles' : 'eq') + '</div>' +
+      '<div style="min-width:0;flex:1"><b>Sound Engine (Classic &amp; Aurora 2.0)</b><div class="by">Takt-inspired real-time DSP with live frequency curve and graphic equalizer</div></div>' +
+      '<span class="status-pill ' + (d.enabled && !d.compareDry ? 'ok' : d.compareDry ? 'warn' : '') + '">' + esc(engineBadge) + '</span></div>' +
+      '<div class="line" style="flex-wrap:wrap;gap:8px">' +
+      '<button class="' + (d.enabled ? 'primary' : 'secondary') + '" onclick="toggleSound()">' + icon('eq') + 'DSP: ' + (d.enabled ? 'Active' : 'Off') + '</button>' +
+      '<button class="secondary ' + (d.compareDry ? 'on' : '') + '" onclick="toggleCompareDry()">Compare dry: ' + (d.compareDry ? 'On' : 'Off') + '</button>' +
+      '<div class="spacer"></div>' +
+      '<button class="secondary" onclick="resetSoundEngine()">Reset</button></div>' +
       '<div class="choice-grid">' +
-      '<button class="choice-card ' + (d.mode === 'classic' ? 'on' : '') + '" onclick="setSoundMode(\'classic\')"><b>Classic</b><span class="by">EQ presets, strength, bass/clarity &amp; 5-band EQ</span></button>' +
-      '<button class="choice-card ' + (d.mode === 'aurora' ? 'on' : '') + '" onclick="setSoundMode(\'aurora\')"><b>Aurora</b><span class="by">Takt-style adaptive dynamics, stereo width &amp; 10-band EQ</span></button></div>';
+      '<button class="choice-card ' + (d.mode === 'classic' ? 'on' : '') + '" onclick="setSoundMode(\'classic\')"><span class="choice-head">' + icon('eq') + '<b>Classic</b></span><span class="by">Adaptive EQ presets, bass &amp; clarity boost, 5-band graphic EQ</span></button>' +
+      '<button class="choice-card ' + (d.mode === 'aurora' ? 'on' : '') + '" onclick="setSoundMode(\'aurora\')"><span class="choice-head">' + icon('sparkles') + '<b>Aurora 2.0</b></span><span class="by">Style profiles, dynamic tone &amp; stereo stage, 10-band studio EQ</span></button></div>';
+
     if (d.mode === 'classic') {
       const c = d.classic;
-      panel += '<div class="chip-row">' + Object.entries(SOUND_CLASSIC_PRESETS).map(([k, p]) =>
-        '<button class="chip ' + (c.preset === k ? 'active' : '') + '" onclick="setClassicPreset(\'' + k + '\')">' + esc(p.label) + '</button>'
-      ).join('') + '</div>';
-      panel += soundRange('classic', 'strength', 'Effect strength', c.strength, 0, 100, '%');
-      panel += soundRange('classic', 'bass', 'Bass boost', c.bass, -100, 100, '%');
-      panel += soundRange('classic', 'clarity', 'Clarity boost', c.clarity, -100, 100, '%');
-      panel += '<h4>5-Band Equalizer</h4><div class="eq-grid">' + SOUND_CLASSIC_BANDS.map((hz, i) => soundBandRange('classic', i, hz + ' Hz', c.eq[i], -10, 10)).join('') + '</div>';
+      panel += '<div class="aurora-subcard"><div class="aurora-subhead"><b>Classic Preset</b><span class="status-pill">' + esc(SOUND_CLASSIC_PRESETS[c.preset].label) + '</span></div>' +
+        '<div class="chip-row" style="margin:4px 0 0">' + Object.entries(SOUND_CLASSIC_PRESETS).map(([k, p]) =>
+          '<button class="chip ' + (c.preset === k ? 'active' : '') + '" onclick="setClassicPreset(\'' + k + '\')">' + esc(p.label) + '</button>'
+        ).join('') + '</div></div>';
+      panel += '<div class="aurora-subcard"><div class="aurora-subhead"><b>Tone Controls</b></div><div class="aurora-sliders-grid">' +
+        soundRange('classic', 'strength', 'Effect strength', c.strength, 0, 100, '%') +
+        soundRange('classic', 'bass', 'Bass boost', c.bass, -100, 100, '%') +
+        soundRange('classic', 'clarity', 'Clarity boost', c.clarity, -100, 100, '%') +
+        '</div></div>';
+      panel += '<div class="eq-console">' +
+        '<div class="aurora-subhead"><b>5-Band Graphic EQ</b><span id="eqPreampReadout" class="by" style="width:auto;margin-left:auto">Preamp 0.0 dB</span>' +
+        '<button class="secondary" style="padding:4px 10px;font-size:11.5px" onclick="resetEqBands(\'classic\')">Flat EQ</button></div>' +
+        '<div class="eq-graph-wrap"><canvas id="eqResponseCanvas"></canvas><div class="eq-graph-axis"><span>20 Hz</span><span>200 Hz</span><span>2 kHz</span><span>20 kHz</span></div></div>' +
+        '<div class="eq-faders eq-faders-5">' + SOUND_CLASSIC_BANDS.map((hz, i) => eqFaderHtml('classic', i, hz, c.eq[i], -10, 10)).join('') + '</div></div>';
     } else {
       const au = d.aurora;
-      panel += '<div class="chip-row">' + Object.entries(SOUND_AURORA_STYLES).map(([k, s]) =>
-        '<button class="chip ' + (au.style === k ? 'active' : '') + '" onclick="setAuroraStyle(\'' + k + '\')">' + esc(s.label) + '</button>'
-      ).join('') + '</div><div class="by">' + esc(SOUND_AURORA_STYLES[au.style].note) + '</div>';
-      panel += soundRange('aurora', 'intensity', 'Intensity', au.intensity, 0, 100, '%');
-      panel += soundRange('aurora', 'bass', 'Fullness / bass', au.bass, 0, 100, '%');
-      panel += soundRange('aurora', 'presence', 'Vocal presence', au.presence, 0, 100, '%');
-      panel += soundRange('aurora', 'width', 'Stereo width', au.width, 0, 100, '%');
-      panel += soundRange('aurora', 'detail', 'Detail', au.detail, 0, 100, '%');
-      panel += '<h4>10-Band Aurora EQ</h4><div class="eq-grid">' + SOUND_AURORA_BANDS.map((hz, i) => soundBandRange('aurora', i, hz + ' Hz', au.eq[i], -9, 9)).join('') + '</div>';
+      const v2Styles = ['adaptive', 'reference', 'immersive', 'studio', 'restore', 'impact'];
+      panel += '<div class="aurora-subcard"><div class="aurora-subhead"><b>Aurora Version</b><div class="seg-tabs" style="padding:3px">' +
+        '<button class="' + (!isAuroraV2 ? 'active' : '') + '" style="padding:5px 12px;font-size:12px" onclick="setAuroraStyle(\'original\')">Aurora 1.0</button>' +
+        '<button class="' + (isAuroraV2 ? 'active' : '') + '" style="padding:5px 12px;font-size:12px" onclick="if(!' + (isAuroraV2 ? 'true' : 'false') + ')setAuroraStyle(\'adaptive\')">Aurora 2.0</button>' +
+        '</div></div>';
+      if (isAuroraV2) {
+        panel += '<div class="aurora-subhead" style="margin-top:6px"><span class="by" style="width:auto">Sound Profile</span><span class="status-pill ok">' + esc(SOUND_AURORA_STYLES[au.style].label) + '</span></div>' +
+          '<div class="chip-row" style="margin:2px 0 0">' + v2Styles.map(k => {
+            const stObj = SOUND_AURORA_STYLES[k];
+            return '<button class="chip ' + (au.style === k ? 'active' : '') + '" onclick="setAuroraStyle(\'' + k + '\')">' + (au.style === k ? icon('check') : '') + esc(stObj.label) + '</button>';
+          }).join('') + '</div>';
+      }
+      panel += '<div class="by" style="margin-top:2px">' + esc(SOUND_AURORA_STYLES[au.style].note) + '</div></div>';
+
+      panel += '<div class="aurora-subcard"><div class="aurora-subhead"><b>Tone &amp; Soundstage</b></div><div class="aurora-sliders-grid">' +
+        soundRange('aurora', 'intensity', 'Intensity', au.intensity, 0, 100, '%') +
+        soundRange('aurora', 'bass', 'Fullness / bass', au.bass, 0, 100, '%') +
+        soundRange('aurora', 'presence', 'Vocal presence', au.presence, 0, 100, '%') +
+        soundRange('aurora', 'width', 'Stereo width', au.width, 0, 100, '%') +
+        soundRange('aurora', 'detail', 'Air & detail', au.detail, 0, 100, '%') +
+        '</div></div>';
+
+      panel += '<div class="eq-console">' +
+        '<div class="aurora-subhead"><b>10-Band Aurora EQ</b><span id="eqPreampReadout" class="by" style="width:auto;margin-left:auto">Preamp 0.0 dB</span>' +
+        '<button class="secondary" style="padding:4px 10px;font-size:11.5px" onclick="resetEqBands(\'aurora\')">Flat EQ</button></div>' +
+        '<div class="eq-graph-wrap"><canvas id="eqResponseCanvas"></canvas><div class="eq-graph-axis"><span>20 Hz</span><span>200 Hz</span><span>2 kHz</span><span>20 kHz</span></div></div>' +
+        '<div class="eq-faders eq-faders-10">' + SOUND_AURORA_BANDS.map((hz, i) => eqFaderHtml('aurora', i, hz, au.eq[i], -9, 9)).join('') + '</div>' +
+        '<div class="by" style="text-align:center;margin-top:2px;font-size:11px">Drag any band fader (±9 dB) · Double-click a band to reset to 0 dB</div></div>';
     }
     panel += '</div>';
   } else if (settingsTab === 'storage') {
@@ -2038,6 +2403,11 @@ function nativeEvent(m) {
     if (fn) { lyricsPending.delete(m.id); fn(m); }
     return true;
   }
+  if (m.kind === 'favoriteResult') {
+    const fn = favPending.get(m.id);
+    if (fn) { favPending.delete(m.id); fn(!!m.ok, m.error || ''); }
+    return true;
+  }
   if (m.kind === 'accountInfo') {
     accountInfo.checking = false;
     accountInfo.signedIn = !!m.signedIn;
@@ -2046,8 +2416,20 @@ function nativeEvent(m) {
     accountInfo.subscriptionActive = m.subscriptionActive;
     if (m.savedAt) accountInfo.savedAt = m.savedAt;
     accountInfo.error = m.error || '';
+    const justConnected = accountInfo.verified && !connected;
+    if (justConnected) {
+      connected = configured = true;
+      resumingSession = false;
+      updateSyncProgressBar();
+      loadHome(false, !!homeCache.get(effectiveStorefront()));
+      if (!amSongs.length || !amLists.length || !isCacheFresh(amLibrarySyncedAt)) {
+        syncAM(amSongs.length > 0 && amLists.length > 0);
+      } else {
+        refreshAppleFavorites(amSongs.map(id => db.get(id)).filter(Boolean), false);
+      }
+    }
     saveAppleCache();
-    if (page === 'settings' || page === 'apple') render();
+    if (page === 'settings' || page === 'apple' || justConnected) render();
     return true;
   }
   return false;
@@ -2062,41 +2444,53 @@ function cloudEvent(m) {
       catch (e) { p.reject(e); }
       return;
     }
-    case 'sessionResumed':
+    case 'sessionResumed': {
       connected = configured = true;
+      resumingSession = false;
       accountInfo.signedIn = true; accountInfo.verified = true;
       if (m.storefront) { storefront = m.storefront; accountInfo.storefront = m.storefront; }
       if (typeof m.subscriptionActive === 'boolean') accountInfo.subscriptionActive = m.subscriptionActive;
       if (m.savedAt) accountInfo.savedAt = m.savedAt;
-      if (page === 'home') loadHome(false, true);
-      if (!amSongs.length || !isCacheFresh(amLibrarySyncedAt)) {
-        syncAM(true);
+      updateSyncProgressBar();
+      const hasHome = !!homeCache.get(effectiveStorefront());
+      loadHome(false, hasHome);
+      if (!amSongs.length || !amLists.length || !isCacheFresh(amLibrarySyncedAt)) {
+        syncAM(amSongs.length > 0 && amLists.length > 0);
       } else {
-        nav();
-        if (page === 'settings' || page === 'apple' || page === 'home') render();
+        refreshAppleFavorites(amSongs.map(id => db.get(id)).filter(Boolean), false);
       }
+      nav();
+      if (['home', 'library', 'apple', 'settings', 'heart', 'album', 'artist'].includes(page)) render();
       return;
+    }
     case 'sessionOffline':
       connected = false;
+      resumingSession = false;
       accountInfo.verified = false;
       if (m.savedAt) accountInfo.savedAt = m.savedAt;
+      updateSyncProgressBar();
+      render();
       return;
     case 'connected':
       connected = configured = true;
+      resumingSession = false;
       accountInfo.signedIn = true; accountInfo.verified = true;
       if (m.storefront) { storefront = m.storefront; accountInfo.storefront = m.storefront; }
       if (typeof m.subscriptionActive === 'boolean') accountInfo.subscriptionActive = m.subscriptionActive;
       if (m.savedAt) accountInfo.savedAt = m.savedAt;
+      updateSyncProgressBar();
       syncAM(false);
       loadHome(true, true);
-      if (page === 'apple' || page === 'home') render();
+      if (page === 'apple' || page === 'home' || page === 'library') render();
       return;
     case 'disconnected':
     case 'authExpired': {
-      serial++; session++; connected = configured = false; progress = storefront = '';
+      serial++; session++; connected = configured = false; resumingSession = false; progress = storefront = '';
       accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
       amSongs = []; amLists = []; amAlbums = []; amArtists = []; amLibrarySyncedAt = 0;
+      amFavCatalogIds.clear(); amFavLibraryIds.clear(); favCheckedKeys.clear();
       homeCache.clear(); chartsCache.clear(); amPlaylistCache.clear(); amAlbumCache.clear(); amArtistCache.clear();
+      updateSyncProgressBar();
       const t = track();
       if (t && !t.nativeLocal && !getDownloadedTrack(t)) {
         serial++; am('stop'); remote.paused = true; remote.quality = null; current = ''; S.idx = -1;
@@ -2112,7 +2506,7 @@ function cloudEvent(m) {
     case 'status': {
       if (!isAM() || String(serial) !== m.serial) return;
       const before = remote.paused, oldQuality = remote.quality;
-      remote = { paused: !m.playing, currentTime: m.position, duration: m.duration || track()?.seconds || 0, quality: oldQuality };
+      remote = { paused: !m.playing, currentTime: m.position, duration: m.duration || track()?.seconds || 0, quality: oldQuality, _ts: performance.now() };
       if (before && !remote.paused) a.onplaying();
       if (before !== remote.paused) player(); else tick();
       return;

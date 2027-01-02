@@ -1,4 +1,4 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.8.2    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.8.3    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and WebView2Loader.dll next to it. This build uses .NET 10
@@ -6,6 +6,33 @@ Desktop Runtime (x64) and Microsoft Edge WebView2 Runtime. If either runtime
 is missing, install it from Microsoft:
 https://dotnet.microsoft.com/download/dotnet/10.0
 https://developer.microsoft.com/microsoft-edge/webview2/
+
+WHAT IS NEW IN 0.8.3
+- Automatic startup session resume & library sync with live progress indicator:
+  launching Vellune while signed in automatically verifies the saved Apple
+  Music session (retrying transient startup failures), displays a live sync
+  banner & progress bar instead of offering to connect, and syncs Home,
+  Library, playlists, and Favorites automatically.
+- Takt-style floating list jump controls (jump to currently playing song, top,
+  or bottom) on scrollable playlists and song lists, tinted to match the
+  mini-player and hiding smoothly during scroll.
+- Smooth horizontal directional slide animations when switching between Library
+  tabs (Songs, Albums, Artists, Playlists) without re-animating the header.
+- Removed redundant Songs link from the top-left sidebar (Library opens Songs
+  directly with song count badge) and removed unnecessary "Sign in again"
+  buttons from Settings > Account & Region.
+- Upgraded full-screen Synced Lyrics to 60fps damped scrolling with interpolated
+  native playback timing and fluid easing/blur transitions.
+- Upgraded full-screen Now Playing <-> mini-player transition to physically
+  morph from and back into the floating mini-player's rounded bounding box.
+- Redesigned Aurora 2.0 & 10-band Aurora EQ console in Settings > Audio with
+  Aurora 1.0/2.0 switcher, Sound Profile chips, live logarithmic frequency
+  response curve, auto-preamp readout, and vertical studio EQ faders.
+- Bidirectional Apple Music Favorites synchronization via Apple's ratings API
+  (GET/PUT/DELETE /v1/me/ratings/songs and library-songs), with cached loved
+  state, filled pink heart icons, and synced Favorites view.
+- Cleaner Takt-style inline audio quality chips & subtle downloaded icon on
+  the artist subtitle line in song lists and playlists.
 
 WHAT IS NEW IN 0.8.2
 - Removed playlist row pagination so playlists load and render as a whole
@@ -102,9 +129,7 @@ APPLE MUSIC SETUP & FAIRPLAY
 Open Apple Music or Settings > Account & Region and connect your Apple Music
 web session (tokens are stored via Windows DPAPI; passwords are never saved).
 Sign in to Native FairPlay in Settings > Account & Region (2FA supported) to
-enable on-device ALAC lossless streaming and offline downloads. Both cards keep
-Sign in again available when already connected; use it to reopen the sign-in
-procedure without signing out first.
+enable on-device ALAC lossless streaming and offline downloads.
 
 WINDOWS SMARTSCREEN / DEFENDER
 Unsigned Windows executables downloaded from the internet trigger Windows
