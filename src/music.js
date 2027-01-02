@@ -144,6 +144,7 @@ let S = {
   repeat: 0, shuffle: false, sort: 'Title', quality: 'lossless', downloadQuality: 'lossless',
   showDownloadQualityBadge: true, device: '', bitPerfect: false, sound: null,
   preferredStorefront: '',
+  catalogAliases: {},
   ui: {
     accent: 'coral',
     artworkBackdrop: true,
@@ -394,14 +395,15 @@ function rebuildDownloadIndex() {
 function getDownloadedTrack(t) {
   if (!t) return null;
   if (t.nativeLocal) return t;
-  if (t.song) return downloadedBySong.get(String(t.song)) || null;
+  const songId = canonicalCatalogId(t.song);
+  if (songId) return downloadedBySong.get(songId) || null;
   return null;
 }
 function getTrackDownloadState(t) {
   if (!t) return { state: 'none', progress: 0, entry: null };
   const saved = getDownloadedTrack(t);
   if (saved) return { state: 'done', progress: 1, entry: saved };
-  const songId = t.song ? String(t.song) : '';
+  const songId = canonicalCatalogId(t.song);
   if (songId && downloads[songId]) {
     const d = downloads[songId];
     if (d.state === 'downloading') return { state: 'downloading', progress: d.progress || 0, entry: null };
@@ -612,7 +614,7 @@ function restoreAppleCache(raw) {
   try {
     const cache = typeof raw === 'string' ? JSON.parse(raw || '') : raw;
     if (!cache || !Array.isArray(cache.songs)) return false;
-    for (const t of cache.songs) if (t && t.id) db.set(t.id, t);
+    for (const t of cache.songs) if (t && t.id) { t.song = canonicalCatalogId(t.song); db.set(t.id, t); }
     amSongs = cache.songs.map(t => t.id).filter(Boolean);
     amLists = Array.isArray(cache.lists) ? cache.lists : [];
     amAlbums = Array.isArray(cache.albums) ? cache.albums : [];
@@ -835,7 +837,7 @@ function normalizeAppleTrack(item, library = false) {
     apple: true,
     isLibrary: item.type === 'library-songs',
     inLibrary: library || !!existing?.inLibrary,
-    song: cat || existing?.song || '',
+    song: canonicalCatalogId(cat || existing?.song || ''),
     title: x.name || cx.name || existing?.title || 'Untitled',
     artist: x.artistName || cx.artistName || existing?.artist || 'Unknown artist',
     album: x.albumName || cx.albumName || existing?.album || 'Unknown album',
@@ -1166,7 +1168,7 @@ async function openAMPlaylist(indexOrId, forceRefresh = false) {
       try {
         const parsed = JSON.parse(disk);
         if (parsed && Array.isArray(parsed.tracks)) {
-          for (const t of parsed.tracks) if (t && t.id) db.set(t.id, t);
+          for (const t of parsed.tracks) if (t && t.id) { t.song = canonicalCatalogId(t.song); db.set(t.id, t); }
           cached = parsed;
           amPlaylistCache.set(plId, cached);
         }
@@ -1682,17 +1684,120 @@ function fetchLyricsForTrack(t) {
 // ---- Download Actions ----
 async function resolveCatalog(t) {
   if (!t) return '';
-  if (t.song) return t.song;
+  if (t.song) { t.song = canonicalCatalogId(t.song); return t.song; }
   if (t.id.startsWith('am_i.') && connected) {
     try {
       const r = await getApple('/v1/me/library/songs/' + encodeURIComponent(t.id.slice(3)) + '?include=catalog');
       const row = r.data?.[0];
-      t.song = row?.relationships?.catalog?.data?.[0]?.id || row?.attributes?.playParams?.catalogId || '';
+      t.song = canonicalCatalogId(row?.relationships?.catalog?.data?.[0]?.id || row?.attributes?.playParams?.catalogId || '');
     } catch {}
   }
   return t.song || '';
 }
-async function downloadSong(id, quality = S.downloadQuality || 'lossless') {
+function catalogAliasMap() {
+  if (!S.catalogAliases || typeof S.catalogAliases !== 'object' || Array.isArray(S.catalogAliases)) S.catalogAliases = {};
+  return S.catalogAliases;
+}
+function canonicalCatalogId(value) {
+  let current = String(value || '').trim();
+  if (!current) return '';
+  const aliases = catalogAliasMap();
+  for (let depth = 0; depth < 8; depth++) {
+    const next = String(aliases[current] || '').trim();
+    if (!next || next === current) break;
+    current = next;
+  }
+  return current;
+}
+function remapCatalogSong(oldId, newId) {
+  const from = String(oldId || '').trim();
+  const to = String(newId || '').trim();
+  if (!from || !to || from === to || canonicalCatalogId(to) === from) return false;
+  catalogAliasMap()[from] = to;
+  for (const t of db.values()) if (t && String(t.song || '') === from) t.song = to;
+  for (const list of amLists) {
+    if (list && Array.isArray(list._songIds)) list._songIds = list._songIds.map(id => String(id) === from ? to : id);
+  }
+  for (const entry of amPlaylistCache.values()) {
+    if (!entry || !Array.isArray(entry.tracks)) continue;
+    for (const t of entry.tracks) if (t && String(t.song || '') === from) t.song = to;
+  }
+  save();
+  saveAppleCache();
+  return true;
+}
+function catalogMatchText(value) {
+  return String(value || '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase()
+    .replace(/&/g, ' and ').replace(/\b(?:feat|ft|featuring)\b\.?/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+function pickMovedCatalogReplacement(track, candidates) {
+  const oldId = String(track?.song || '').trim();
+  const title = catalogMatchText(track?.title);
+  const artist = catalogMatchText(track?.artist);
+  const album = catalogMatchText(track?.album);
+  const seconds = Number(track?.seconds) || 0;
+  if (!title || !artist) return '';
+  let bestId = '', bestScore = -Infinity;
+  for (const item of candidates || []) {
+    if (!item || !item.id) continue;
+    const id = String(item.id);
+    if (id === oldId) continue;
+    if (catalogMatchText(item.title) !== title || catalogMatchText(item.artist) !== artist) continue;
+    const itemSeconds = Number(item.seconds) || 0;
+    const diff = seconds > 0 && itemSeconds > 0 ? Math.abs(seconds - itemSeconds) : null;
+    const sameAlbum = !!album && catalogMatchText(item.album) === album;
+    if (diff !== null && diff > 3) continue;
+    if (diff === null && !sameAlbum) continue;
+    let score = 0;
+    if (diff !== null) score += 100 - Math.min(100, Math.round(diff * 10));
+    if (sameAlbum) score += 50;
+    if (!!item.explicit === !!track.explicit) score += 5;
+    if (score > bestScore) { bestId = id; bestScore = score; }
+  }
+  return bestId;
+}
+async function findMovedCatalogId(t, failedSong) {
+  if (!connected || !t || !t.title || !t.artist) return '';
+  const storefront = effectiveStorefront();
+  const term = (String(t.title) + ' ' + String(t.artist)).trim().slice(0, 240);
+  try {
+    const r = await getApple('/v1/catalog/' + encodeURIComponent(storefront) + '/search?types=songs&limit=15&term=' + encodeURIComponent(term));
+    const rows = (r?.results?.songs?.data || []).map(item => {
+      const a = item?.attributes || {};
+      return {
+        id: String(item?.id || ''), title: a.name || '', artist: a.artistName || '', album: a.albumName || '',
+        seconds: (Number(a.durationInMillis) || 0) / 1000, explicit: a.contentRating === 'explicit'
+      };
+    });
+    return pickMovedCatalogReplacement(Object.assign({}, t, { song: failedSong }), rows);
+  } catch { return ''; }
+}
+function isMovedCatalogError(text) {
+  return /(?:\bHTTP\s*404\b|\(404\)|has no song\b|not found)/i.test(String(text || ''));
+}
+async function retryMovedCatalogDownload(trackId, failedSong, quality, originalError) {
+  const waiting = downloads[failedSong];
+  if (!waiting || waiting.state !== 'queued') return;
+  const t = db.get(trackId);
+  let replacement = '';
+  if (t) { try { replacement = await findMovedCatalogId(t, failedSong); } catch {} }
+  if (!downloads[failedSong] || downloads[failedSong].state !== 'queued') return;
+  if (!replacement || !remapCatalogSong(failedSong, replacement)) {
+    if (downloads[failedSong]) {
+      downloads[failedSong].state = 'error';
+      downloads[failedSong].text = (originalError || 'HTTP 404') + ' · No matching current Apple catalog release was found.';
+    }
+    note('Download failed: ' + ((downloads[failedSong] && downloads[failedSong].text) || originalError || 'HTTP 404'), 7000);
+    if (page !== 'settings') render();
+    return;
+  }
+  delete downloads[failedSong];
+  note('Apple moved this release — retrying with the current catalog entry.', 5000);
+  if (page !== 'settings') render();
+  await downloadSong(trackId, quality || 'lossless', { catalogRetried: true });
+}
+async function downloadSong(id, quality = S.downloadQuality || 'lossless', options = {}) {
   const t = db.get(id);
   if (!t) return;
   if (!native.available) { note('VelluneHelper.exe is missing from the app folder.'); return; }
@@ -1702,7 +1807,10 @@ async function downloadSong(id, quality = S.downloadQuality || 'lossless') {
   if (!song) { note('No Apple catalog match is available for this track.'); return; }
   if (downloadedBySong.has(String(song))) { note(t.title + ' is already downloaded.'); return; }
   if (downloads[song]?.state === 'downloading' || downloads[song]?.state === 'queued') return note('Already downloading ' + t.title);
-  downloads[song] = Object.assign(downloads[song] || {}, { state: 'queued', id: song, title: t.title, quality });
+  downloads[song] = Object.assign(downloads[song] || {}, {
+    state: 'queued', id: song, title: t.title, quality, text: '',
+    trackId: id, catalogRetried: !!options.catalogRetried
+  });
   am('nativeDownload', {
     song: String(song), quality,
     meta: { title: t.title, artist: t.artist, album: t.album, seconds: t.seconds, image: t.image || '', artistId: t.artistId || '', albumId: t.albumId || '' }
@@ -2374,6 +2482,21 @@ function nativeEvent(m) {
   if (m.kind === 'download') {
     const old = downloads[m.id] || {};
     downloads[m.id] = Object.assign(old, m);
+    if (m.state === 'error' && old.trackId && !old.catalogRetried && isMovedCatalogError(m.text)) {
+      downloads[m.id] = Object.assign(downloads[m.id], { state: 'queued', progress: 0, text: '' });
+      note('Apple moved this release — resolving its current catalog entry…', 5000);
+      if (page !== 'settings') render();
+      retryMovedCatalogDownload(old.trackId, m.id, old.quality, m.text).catch(e => {
+        const entry = downloads[m.id];
+        if (entry) {
+          entry.state = 'error';
+          entry.text = (e && e.message) || String(e) || 'Could not resolve the current catalog entry.';
+        }
+        note('Download failed: ' + ((entry && entry.text) || (e && e.message) || String(e) || 'Could not resolve the current catalog entry.'), 7000);
+        if (page !== 'settings') render();
+      });
+      return true;
+    }
     if (m.state === 'downloading' && old.state !== 'downloading') note('Downloading ' + m.title + '…');
     if (m.state === 'error') note('Download failed: ' + m.text, 6000);
     if (m.state === 'downloading') {
