@@ -49,7 +49,8 @@ const icons = {
   shield: 'M12 2l8 4v6c0 5-3.4 8.7-8 10-4.6-1.3-8-5-8-10V6l8-4Z',
   info: 'M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20ZM12 16v-4M12 8h.01',
   trash: 'M3 6h18M8 6V4h8v2M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14',
-  check: 'M5 13l4 4L19 7'
+  check: 'M5 13l4 4L19 7',
+  sidebar: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM9 3v18'
 };
 
 const icon = (n, fill = false) =>
@@ -151,12 +152,13 @@ let S = {
     miniBackdrop: true,
     miniIntensity: 78,
     autoHideMiniPlayer: true,
-    artistAlbumsGrid: true
+    artistAlbumsGrid: true,
+    sidebarCollapsed: false
   }
 };
 let db = new Map();
 let downloadedBySong = new Map();
-let appInfo = { version: '0.8.1', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
+let appInfo = { version: '0.8.2', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
 let accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
 let cacheStatsData = null;
 
@@ -186,12 +188,14 @@ function ensureUiSettings() {
   const defaults = {
     accent: 'coral', artworkBackdrop: true, animateBackdrop: true,
     lyricsBlur: true, progressStyle: 'wavy', miniBackdrop: true,
-    miniIntensity: 78, autoHideMiniPlayer: true, artistAlbumsGrid: true
+    miniIntensity: 78, autoHideMiniPlayer: true, artistAlbumsGrid: true,
+    sidebarCollapsed: false
   };
   S.ui = Object.assign(defaults, S.ui);
   if (S.showDownloadQualityBadge === undefined) S.showDownloadQualityBadge = true;
   if (!S.downloadQuality || !['lossless', 'hires'].includes(S.downloadQuality)) S.downloadQuality = 'lossless';
   document.documentElement.dataset.accent = S.ui.accent || 'coral';
+  document.body.classList.toggle('sidebar-collapsed', !!S.ui.sidebarCollapsed);
   return S.ui;
 }
 
@@ -647,7 +651,7 @@ function getApple(path) {
     setTimeout(() => { if (pending.delete(id)) reject(Error('Apple Music request timed out.')); }, 38000);
   });
 }
-async function pages(path, maxPages = 40) {
+async function pages(path, maxPages = 250) {
   let data = [], seen = new Set(), sid = session, count = 0;
   while (path && !seen.has(path) && count < maxPages) {
     seen.add(path);
@@ -1762,7 +1766,7 @@ function renderSettingsHtml() {
   let rail = '<div class="settings-rail">' + cats.map(([id, ic, title, sub]) =>
     '<button class="settings-cat' + (settingsTab === id ? ' active' : '') + '" onclick="openSettings(\'' + id + '\')">' +
     '<div class="settings-cat-icon">' + icon(ic) + '</div>' +
-    '<div style="min-width:0"><b class="cut">' + esc(title) + '</b><span class="by">' + esc(sub) + '</span></div></button>'
+    '<div class="settings-cat-text"><b class="cut">' + esc(title) + '</b><span class="by">' + esc(sub) + '</span></div></button>'
   ).join('') + '</div>';
 
   let panel = '<div class="settings-panel">';
@@ -1927,7 +1931,7 @@ function renderSettingsHtml() {
       '<input type="range" min="15" max="100" value="' + ui.miniIntensity + '" style="--pct:' + ((ui.miniIntensity - 15) / 85 * 100) + '%" oninput="S.ui.miniIntensity=+this.value;this.closest(\'.soundSlider\').querySelector(\'output\').textContent=this.value+\'%\';this.style.setProperty(\'--pct\',((+this.value-15)/85*100)+\'%\')" onchange="save()"></div></div>';
   } else {
     panel += '<div class="settings-card">' +
-      '<div class="settings-card-head"><img src="/icon.png" width="46" height="46" style="border-radius:12px" alt=""><div><b style="font-size:17px">Vellune for Windows</b><div class="by">Version ' + esc(appInfo.version) + ' · Takt-inspired desktop client for Apple Music &amp; local lossless audio</div></div></div>' +
+      '<div class="settings-card-head"><img src="/icon.png" width="40" height="40" alt=""><div style="min-width:0;flex:1"><b style="font-size:17px">Vellune for Windows</b><div class="by">Version ' + esc(appInfo.version) + ' · Takt-inspired desktop client for Apple Music &amp; local lossless audio</div></div></div>' +
       '<div class="settings-divider"></div>' +
       '<div class="kv-row"><span>Downloads folder</span><span>' + esc(appInfo.downloadDir || 'Music\\Vellune') + '</span></div>' +
       '<div class="kv-row"><span>Active data folder</span><span>' + esc(appInfo.dataDir || '') + '</span></div>' +

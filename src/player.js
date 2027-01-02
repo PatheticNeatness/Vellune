@@ -2,8 +2,38 @@
 
 let page = 'home', sub = '', shown = [], current = '', toastTimer = 0;
 let ctx, bands, pre, audioDry, audioWet, audioComp, audioWidth;
-let limit = 100, scanning = false;
+let scanning = false, lastRenderedRoute = '';
 let navHistory = [], navPos = -1, suppressHistory = false;
+
+function currentRouteKey() {
+  const det = activeDetail ? (activeDetail.kind + ':' + (activeDetail.id || activeDetail.type || '') + (activeDetail.showAllSongs ? ':all' : '')) : '';
+  return String(page) + '|' + String(sub) + '|' + (page === 'library' ? libraryTab : '') + '|' + (page === 'settings' ? settingsTab : '') + '|' + det;
+}
+function paintView(html) {
+  const v = $('view');
+  const route = currentRouteKey();
+  const isNewRoute = route !== lastRenderedRoute;
+  const prevScroll = isNewRoute ? 0 : v.scrollTop;
+  lastRenderedRoute = route;
+  v.innerHTML = '<div class="view-inner' + (isNewRoute ? ' animate-in' : '') + '">' + html + '</div>';
+  if (!isNewRoute && prevScroll > 0) v.scrollTop = prevScroll;
+}
+function updateSidebarToggleBtn() {
+  const collapsed = !!ensureUiSettings().sidebarCollapsed;
+  const b = $('sidebarToggle');
+  if (b) {
+    b.title = collapsed ? 'Expand sidebar (Ctrl+B)' : 'Fold sidebar (Ctrl+B)';
+    b.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Fold sidebar');
+    b.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+}
+function toggleSidebar(force) {
+  const ui = ensureUiSettings();
+  ui.sidebarCollapsed = typeof force === 'boolean' ? force : !ui.sidebarCollapsed;
+  document.body.classList.toggle('sidebar-collapsed', ui.sidebarCollapsed);
+  updateSidebarToggleBtn();
+  save();
+}
 
 const save = () => send('save:' + JSON.stringify(S));
 const track = () => db.get(current);
@@ -39,7 +69,6 @@ function restoreNavEntry(e) {
   if (e.libraryTab) libraryTab = e.libraryTab;
   if (e.detail) activeDetail = e.detail;
   $('q').value = '';
-  limit = 100;
   $('view').scrollTop = 0;
   render();
   suppressHistory = false;
@@ -52,7 +81,6 @@ function go(p, s = '') {
   page = p;
   sub = s;
   if (p !== 'amsearch') $('q').value = '';
-  limit = 100;
   $('view').scrollTop = 0;
   revealMiniPlayer();
   pushNavState(p, s, libraryTab, ['amPlaylist', 'albumDetail', 'artistDetail', 'charts'].includes(p) ? activeDetail : null);
@@ -63,7 +91,6 @@ function setLibraryTab(tab) {
   libraryTab = tab;
   page = 'library';
   sub = '';
-  limit = 100;
   $('view').scrollTop = 0;
   revealMiniPlayer();
   pushNavState('library', '', tab, null);
@@ -147,16 +174,16 @@ function nav() {
   const songCount = allLibrarySongs().length;
   const dlCount = downloadedBySong.size;
   $('nav').innerHTML =
-    btn('home', 'Home', "go('home')", page === 'home' || page === 'charts' ? 'active' : '', 'Home') +
-    btn('library', 'Library', "go('library')", page === 'library' ? 'active' : '', 'Library') +
-    btn('songs', 'Songs', "go('songs')", page === 'songs' ? 'active' : '', 'Songs<span class="nav-badge">' + (songCount || '') + '</span>') +
-    btn('album', 'Albums', "go('album')", page === 'album' || page === 'albumDetail' ? 'active' : '', 'Albums') +
-    btn('artist', 'Artists', "go('artist')", page === 'artist' || page === 'artistDetail' ? 'active' : '', 'Artists') +
-    '<small>Collection</small>' +
-    btn('heart', 'Favorites', "go('heart')", page === 'heart' ? 'active' : '', 'Favorites<span class="nav-badge">' + (S.fav.length || '') + '</span>') +
-    btn('recent', 'Recently played', "go('recent')", page === 'recent' ? 'active' : '', 'Recently played') +
-    btn('download', 'Downloads', "go('downloads')", page === 'downloads' ? 'active' : '', 'Downloads<span class="nav-badge">' + (dlCount || '') + '</span>') +
-    btn('apple', 'Apple Music', "go('apple')", page === 'apple' || page === 'amsearch' ? 'active' : '', 'Apple Music');
+    btn('home', 'Home', "go('home')", page === 'home' || page === 'charts' ? 'active' : '', '<span class="nav-lbl">Home</span>') +
+    btn('library', 'Library', "go('library')", page === 'library' ? 'active' : '', '<span class="nav-lbl">Library</span>') +
+    btn('songs', 'Songs', "go('songs')", page === 'songs' ? 'active' : '', '<span class="nav-lbl">Songs</span><span class="nav-badge">' + (songCount || '') + '</span>') +
+    btn('album', 'Albums', "go('album')", page === 'album' || page === 'albumDetail' ? 'active' : '', '<span class="nav-lbl">Albums</span>') +
+    btn('artist', 'Artists', "go('artist')", page === 'artist' || page === 'artistDetail' ? 'active' : '', '<span class="nav-lbl">Artists</span>') +
+    '<small><span class="small-title">Collection</span></small>' +
+    btn('heart', 'Favorites', "go('heart')", page === 'heart' ? 'active' : '', '<span class="nav-lbl">Favorites</span><span class="nav-badge">' + (S.fav.length || '') + '</span>') +
+    btn('recent', 'Recently played', "go('recent')", page === 'recent' ? 'active' : '', '<span class="nav-lbl">Recently played</span>') +
+    btn('download', 'Downloads', "go('downloads')", page === 'downloads' ? 'active' : '', '<span class="nav-lbl">Downloads</span><span class="nav-badge">' + (dlCount || '') + '</span>') +
+    btn('apple', 'Apple Music', "go('apple')", page === 'apple' || page === 'amsearch' ? 'active' : '', '<span class="nav-lbl">Apple Music</span>');
 
   const localListsHtml = S.lists.map((l, i) => {
     const first = l.ids.map(id => db.get(id)).find(Boolean);
@@ -176,11 +203,12 @@ function nav() {
     const thumb = thumbSrc ? '<img class="pl-nav-art" src="' + esc(thumbSrc) + '"' + (thumbFb ? ' data-fb="' + esc(thumbFb) + '"' : '') + ' data-ic="list" onerror="imgFallback(this)" alt="">' : '<span class="pl-nav-art">' + icon('list') + '</span>';
     const counts = cached ? collectionDownloadCounts(cached.tracks) : null;
     const allSavedFromMeta = !counts && Array.isArray(l._songIds) && l._songIds.length > 0 && l._songIds.every(sid => downloadedBySong.has(String(sid)));
+    const allDl = (counts && counts.allDone) || allSavedFromMeta;
     const isAct = page === 'amPlaylist' && activeDetail && activeDetail.id === l.id;
     const countLabel = cached ? cached.tracks.length : (l._count != null ? l._count : '');
-    return '<button class="pl-nav-btn ' + (isAct ? 'active' : '') + '" title="' + esc(name) + '" onclick="openAMPlaylist(' + i + ')">' +
+    return '<button class="pl-nav-btn ' + (isAct ? 'active' : '') + (allDl ? ' pl-all-dl' : '') + '" title="' + esc(name) + '" onclick="openAMPlaylist(' + i + ')">' +
       thumb + '<span class="cut">' + esc(name) + '</span><span class="pl-nav-meta">' +
-      ((counts && counts.allDone) || allSavedFromMeta ? '<span class="pl-dl-dot" title="All songs downloaded">' + icon('dlDone') + '</span>' : '') +
+      (allDl ? '<span class="pl-dl-dot" title="All songs downloaded">' + icon('dlDone') + '</span>' : '') +
       (countLabel !== '' ? '<span class="nav-badge">' + countLabel + '</span>' : '') +
       '</span></button>';
   }).join('');
@@ -189,24 +217,26 @@ function nav() {
 
   const dotCls = connected && native.signedIn ? 'ok' : (connected || native.signedIn) ? 'warn' : '';
   $('bottom').innerHTML =
-    '<button class="' + (page === 'settings' ? 'active' : '') + '" onclick="openSettings()">' +
-    icon('settings') + '<span>Settings</span><span class="status-dot ' + dotCls + '" title="' +
+    '<button class="' + (page === 'settings' ? 'active' : '') + '" title="Settings" onclick="openSettings()">' +
+    icon('settings') + '<span class="nav-lbl">Settings</span><span class="status-dot ' + dotCls + '" title="' +
     (connected && native.signedIn ? 'Apple Music & FairPlay connected' : connected ? 'Apple Music connected' : 'Open Settings') + '"></span></button>';
 }
 
-// ---- Track Row Renderer ----
+// ---- Track Row Renderer & In-Place Playback Sync (Zero Reload Jump!) ----
 function row(t, i, opts = {}) {
   const active = page === 'queue' ? (S.idx === i && !$('q').value) : (t.id === current);
   const playingNow = active && !media().paused;
+  const displayNum = opts.trackNum ? (t.trackNumber || (i + 1)) : (i + 1);
   const idxHtml = active
     ? '<span class="eq-bars ' + (playingNow ? 'anim' : '') + '"><i></i><i></i><i></i></span>'
-    : '<span>' + (opts.trackNum ? (t.trackNumber || (i + 1)) : (i + 1)) + '</span>';
+    : '<span>' + displayNum + '</span>';
   const hideAlbum = !!opts.hideAlbum;
   const artistClick = t.artist && t.artist.toLowerCase() !== 'unknown artist'
     ? 'event.stopPropagation();openArtistForTrack(shown[' + i + '])' : '';
   const albumClick = t.album && t.album.toLowerCase() !== 'unknown album'
     ? 'event.stopPropagation();openAlbumForTrack(shown[' + i + '])' : '';
   return '<div class="row ' + (active ? 'playing' : '') + (hideAlbum ? ' no-album' : '') + (opts.dimmed ? ' dimmed' : '') + '" ' +
+    'data-row-idx="' + i + '" data-track-id="' + esc(t.id) + '" data-track-num="' + displayNum + '" ' +
     'onclick="playAt(' + i + ')" oncontextmenu="event.preventDefault();options(event,' + i + ')">' +
     '<span class="row-idx">' + idxHtml + '</span>' +
     '<div class="left">' + (opts.hideArt ? '' : artHtml(t, 120)) +
@@ -214,10 +244,42 @@ function row(t, i, opts = {}) {
     '<span class="by ' + (artistClick ? 'link-text' : '') + '"' + (artistClick ? ' onclick="' + artistClick + '"' : '') + '>' + esc(t.artist) + '</span></div></div>' +
     (hideAlbum ? '' : '<span class="cut ' + (albumClick ? 'link-text' : '') + '"' + (albumClick ? ' onclick="' + albumClick + '"' : '') + '>' + esc(t.album) + '</span>') +
     trackDownloadCellHtml(t, i) +
-    btn('heart', 'Favorite', 'event.stopPropagation();favorite(shown[' + i + '].id)', S.fav.includes(t.id) ? 'on' : '') +
+    btn('heart', 'Favorite', 'event.stopPropagation();favorite(shown[' + i + '].id)', 'row-heart ' + (S.fav.includes(t.id) ? 'on' : '')) +
     '<span style="text-align:right;font-variant-numeric:tabular-nums">' + time(t.seconds) + '</span>' +
     btn('more', 'Song options', 'event.stopPropagation();options(event,' + i + ')') +
     '</div>';
+}
+
+function syncPlayingRows() {
+  const container = $('rows');
+  if (!container) return;
+  const playing = !media().paused;
+  const isQueuePage = page === 'queue' && !$('q').value;
+  const nodes = container.querySelectorAll('.row[data-row-idx]');
+  for (const el of nodes) {
+    const idx = Number(el.dataset.rowIdx);
+    const tid = el.dataset.trackId || '';
+    const active = isQueuePage ? (S.idx === idx) : (tid === current);
+    el.classList.toggle('playing', active);
+    const idxEl = el.querySelector('.row-idx');
+    if (idxEl) {
+      if (active) {
+        const bars = idxEl.querySelector('.eq-bars');
+        if (bars) bars.classList.toggle('anim', playing);
+        else idxEl.innerHTML = '<span class="eq-bars ' + (playing ? 'anim' : '') + '"><i></i><i></i><i></i></span>';
+      } else if (idxEl.querySelector('.eq-bars')) {
+        idxEl.innerHTML = '<span>' + esc(el.dataset.trackNum || (idx + 1)) + '</span>';
+      }
+    }
+    const heartBtn = el.querySelector('.row-heart');
+    if (heartBtn && tid) {
+      const loved = S.fav.includes(tid);
+      if (heartBtn.classList.contains('on') !== loved) {
+        heartBtn.classList.toggle('on', loved);
+        heartBtn.innerHTML = icon('heart', loved);
+      }
+    }
+  }
 }
 
 function albumCardHtml(alb, onclickExpr) {
@@ -293,7 +355,7 @@ function render() {
   // Settings View
   if (page === 'settings') {
     shown = [];
-    v.innerHTML = '<div class="view-inner">' + renderSettingsHtml() + '</div>';
+    paintView(renderSettingsHtml());
     return;
   }
 
@@ -423,7 +485,7 @@ function render() {
       html += '<div id="empty">' + icon('home') + '<h3>Home is ready to sync</h3><p>Click Sync above to load your Apple Music recommendations and Top Charts.</p>' +
         (connected ? btn('sync', 'Sync Home now', 'loadHome(true,false)', 'primary', 'Sync Home') : '') + '</div>';
     }
-    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    paintView(html);
     return;
   }
 
@@ -453,7 +515,7 @@ function render() {
         '<span class="by">' + esc(pl.attributes?.curatorName || 'Apple Music') + '</span></div>'
       ).join('') + '</div>';
     }
-    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    paintView(html);
     return;
   }
 
@@ -496,7 +558,7 @@ function render() {
       html += '<div class="settings-card" style="margin-top:18px"><h3>Connect Apple Music</h3>' +
         '<p class="muted">Sign in on Apple\'s web page for library, albums, artists, playlists, and synced lyrics, then sign in to Native FairPlay in Settings for Lossless / Hi-Res ALAC streaming and offline downloads into your Music\\Vellune folder.</p></div>';
     }
-    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    paintView(html);
     return;
   }
 
@@ -532,7 +594,7 @@ function render() {
             '<span class="by">' + esc(pl.attributes?.curatorName || 'Apple Music') + '</span></div>').join('') + '</div>';
       }
     }
-    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    paintView(html);
     return;
   }
 
@@ -566,9 +628,9 @@ function render() {
       html += '<div id="empty">' + icon('list') + '<h3>No songs in this playlist</h3><p>' + (q ? 'No tracks match your filter.' : 'This playlist currently has no playable tracks.') + '</p></div>';
     } else {
       html += '<div class="row labels"><span>#</span><span>Title</span><span>Album</span><span></span><span></span><span style="text-align:right">Time</span><span></span></div>' +
-        '<div id="rows">' + rows.slice(0, limit).map((t, i) => row(t, i)).join('') + '</div>';
+        '<div id="rows">' + rows.map((t, i) => row(t, i)).join('') + '</div>';
     }
-    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    paintView(html);
     return;
   }
 
@@ -629,7 +691,7 @@ function render() {
           '</div>';
       }
     }
-    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    paintView(html);
     return;
   }
 
@@ -649,7 +711,7 @@ function render() {
           '<div id="rows">' + allRows.map((t, i) => row(t, i)).join('') + '</div>' +
           (d.allSongsHasMore ? '<div style="text-align:center;margin:18px 0">' + btn('plus', 'Load more songs', 'loadArtistAllSongs(false)', 'secondary', d.allSongsLoading ? 'Loading…' : 'Load more songs') + '</div>' : '');
       }
-      v.innerHTML = '<div class="view-inner">' + html + '</div>';
+      paintView(html);
       return;
     }
 
@@ -705,7 +767,7 @@ function render() {
           '</div>';
       }
     }
-    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    paintView(html);
     return;
   }
 
@@ -739,7 +801,7 @@ function render() {
           '<div class="line" style="justify-content:center">' + btn('folder', 'Add folder', "send('folder')", 'primary', 'Add folder') + btn('apple', 'Apple Music', "go('apple')", 'secondary', 'Connect Apple Music') + '</div></div>';
       } else {
         html += '<div class="row labels"><span>#</span><span>Title</span><span>Album</span><span></span><span></span><span style="text-align:right">Time</span><span></span></div>' +
-          '<div id="rows">' + rows.slice(0, limit).map((t, i) => row(t, i)).join('') + '</div>';
+          '<div id="rows">' + rows.map((t, i) => row(t, i)).join('') + '</div>';
       }
     } else if (libraryTab === 'albums') {
       shown = [];
@@ -773,7 +835,7 @@ function render() {
             '</div><b>' + esc(l.attributes?.name || 'Playlist') + '</b><span class="by">Apple Music' + (cached ? ' · ' + cached.tracks.length + ' tracks' : '') + '</span></div>';
         }).join('') + '</div>';
     }
-    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    paintView(html);
     return;
   }
 
@@ -788,7 +850,7 @@ function render() {
       (q ? btn('apple', 'Search Apple Music', "searchAM($('q').value.trim())", 'secondary', 'Search Apple Music') : '') + '</div>';
     if (!albums.length) html += '<div id="empty">' + icon('album') + '<h3>No albums yet</h3><p>Connect Apple Music or add local folders to browse albums.</p></div>';
     else html += '<div class="groups">' + albums.map((alb, i) => albumCardHtml(alb, 'openAlbumDetail(currentAlbumsList[' + i + '])')).join('') + '</div>';
-    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    paintView(html);
     return;
   }
 
@@ -803,7 +865,7 @@ function render() {
       (q ? btn('apple', 'Search Apple Music', "searchAM($('q').value.trim())", 'secondary', 'Search Apple Music') : '') + '</div>';
     if (!artists.length) html += '<div id="empty">' + icon('artist') + '<h3>No artists yet</h3><p>Connect Apple Music or add local folders to explore artists.</p></div>';
     else html += '<div class="groups">' + artists.map((ar, i) => artistCardHtml(ar, 'openArtistDetail(currentArtistsList[' + i + '])')).join('') + '</div>';
-    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    paintView(html);
     return;
   }
 
@@ -855,9 +917,9 @@ function render() {
       (empty ? btn('apple', 'Open Apple Music', "go('apple')", 'primary', 'Open Apple Music') : btn('library', 'Open Library', "go('library')", 'secondary', 'Browse Library')) + '</div>';
   } else {
     html += '<div class="row labels"><span>#</span><span>Title</span><span>Album</span><span></span><span></span><span style="text-align:right">Time</span><span></span></div>' +
-      '<div id="rows">' + rows.slice(0, limit).map((t, i) => row(t, i)).join('') + '</div>';
+      '<div id="rows">' + rows.map((t, i) => row(t, i)).join('') + '</div>';
   }
-  v.innerHTML = '<div class="view-inner">' + html + '</div>';
+  paintView(html);
 }
 
 // ---- Floating Mini-Player Scroll-Hide & Smooth Reappear (Takt chromeScrollConnection) ----
@@ -909,13 +971,6 @@ $('view').onscroll = () => {
       }
     }
     if (curTop <= 4) scheduleMiniReveal(120);
-  }
-
-  if ($('rows') && limit < shown.length && curTop + v.clientHeight > v.scrollHeight - 360) {
-    const start = limit;
-    limit += 100;
-    const hideAlbum = page === 'albumDetail';
-    $('rows').insertAdjacentHTML('beforeend', shown.slice(start, limit).map((t, i) => row(t, i + start, { hideAlbum, hideArt: hideAlbum, trackNum: hideAlbum })).join(''));
   }
 };
 
@@ -970,7 +1025,10 @@ function listOptions(e) {
 function favorite(id) {
   if (!id) return;
   S.fav = S.fav.includes(id) ? S.fav.filter(x => x !== id) : [id, ...S.fav];
-  save(); render(); player();
+  save();
+  if (page === 'heart') render();
+  else { nav(); syncPlayingRows(); }
+  player();
 }
 function options(e, i) {
   const t = shown[i]; if (!t) return;
@@ -1601,6 +1659,7 @@ function player() {
   paint($('vol'));
 
   tick();
+  syncPlayingRows();
   refreshNowPlaying();
 }
 function paint(el) { if (el) el.style.setProperty('--pct', (el.value / (el.max || 100) * 100) + '%'); }
@@ -1695,7 +1754,7 @@ function randomize(start) {
     [S.queue[i], S.queue[j]] = [S.queue[j], S.queue[i]];
   }
 }
-function toggleShuffle() { S.shuffle = !S.shuffle; if (S.shuffle) randomize(S.idx + 1); player(); render(); save(); }
+function toggleShuffle() { S.shuffle = !S.shuffle; if (S.shuffle) randomize(S.idx + 1); player(); if (page === 'queue') render(); save(); }
 function mix() { if (!shown.length) return; S.queue = shown.map(t => t.id); S.shuffle = true; randomize(0); load(0); }
 function playAt(i) {
   if (page !== 'queue' || $('q').value) {
@@ -1725,7 +1784,8 @@ function load(i, play = true) {
   npLyricsTrackKey = '';
   npLyricsData = null;
   npActiveLyricIdx = -1;
-  render();
+  if (page === 'queue') render();
+  else syncPlayingRows();
   player();
   save();
 }
@@ -1809,7 +1869,13 @@ $('npMoreBtn').onclick = e => {
 };
 
 // Static Icon Initialization
-$('brand').innerHTML = '<img width="32" height="32" src="/icon.png" alt="">Vellune<span class="ver-tag">0.8.1</span>';
+$('brand').innerHTML =
+  '<span class="brand-logo" title="Vellune" onclick="if(document.body.classList.contains(\'sidebar-collapsed\'))toggleSidebar(false)">' +
+  '<img width="32" height="32" src="/icon.png" alt=""><span class="brand-name">Vellune</span></span>' +
+  '<span class="ver-tag">0.8.2</span>' +
+  '<button id="sidebarToggle" class="sidebar-toggle" title="Fold sidebar (Ctrl+B)" aria-label="Fold sidebar">' + icon('sidebar') + '</button>';
+$('sidebarToggle').onclick = () => toggleSidebar();
+updateSidebarToggleBtn();
 $('glass').innerHTML = icon('search');
 $('navBack').innerHTML = icon('back');
 $('navFwd').innerHTML = icon('fwd');
@@ -1830,7 +1896,7 @@ updateNpFullscreenIcon();
 $('q').onkeydown = e => { if (e.key === 'Enter' && $('q').value.trim()) searchAM($('q').value.trim()); };
 $('q').oninput = () => {
   if (['apple', 'settings', 'amsearch'].includes(page)) page = 'library';
-  limit = 100; $('view').scrollTop = 0; render();
+  $('view').scrollTop = 0; render();
 };
 document.onkeydown = e => {
   if (e.key === 'Escape') {
@@ -1844,6 +1910,7 @@ document.onkeydown = e => {
   if (e.key === 'F11') { e.preventDefault(); send('toggleFullscreen'); return; }
   if ($('modal').open) return;
   if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (npOpen) closeNowPlaying(); $('q').focus(); return; }
+  if (e.ctrlKey && e.key.toLowerCase() === 'b') { e.preventDefault(); toggleSidebar(); return; }
   if (e.target.matches('input,select,textarea')) return;
   if (e.code === 'Space') { e.preventDefault(); toggle(); }
   if (e.ctrlKey && e.key === 'ArrowRight') next();
@@ -1872,7 +1939,7 @@ host.addEventListener('message', e => {
   if (m.rows) { m.rows.forEach(t => db.set(t.id, t)); rebuildDownloadIndex(); }
   if (m.kind === 'init') {
     configured = !!m.configured;
-    appInfo.version = m.version || '0.8.1';
+    appInfo.version = m.version || '0.8.2';
     appInfo.downloadDir = m.downloadDir || '';
     appInfo.defaultDownloadDir = m.defaultDownloadDir || '';
     appInfo.dataDir = m.dataDir || '';
@@ -1880,6 +1947,7 @@ host.addEventListener('message', e => {
     try { Object.assign(S, JSON.parse(m.state || '{}')); } catch {}
     ensureSound();
     ensureUiSettings();
+    updateSidebarToggleBtn();
     if (configured && m.appleCache) restoreAppleCache(m.appleCache);
     if (S.lastTrack && S.lastTrack.id && !db.has(S.lastTrack.id)) db.set(S.lastTrack.id, S.lastTrack);
     rebuildDownloadIndex();
@@ -2008,7 +2076,7 @@ async function selfTest() {
   closeNowPlaying();
   await wait(450);
 
-  // 3) Screenshot Settings Screen (Account & Audio)
+  // 3) Screenshot Settings Screen (Account, Audio & Storage — verify aligned icons)
   openSettings('account');
   await wait(250);
   send('test:shot:shot_settings_account');
@@ -2016,6 +2084,10 @@ async function selfTest() {
   openSettings('audio');
   await wait(250);
   send('test:shot:shot_settings_audio');
+  await wait(120);
+  openSettings('storage');
+  await wait(250);
+  send('test:shot:shot_settings_storage');
   await wait(120);
 
   // 4) Screenshot Album Detail View
@@ -2032,12 +2104,40 @@ async function selfTest() {
   send('test:shot:shot_artist');
   await wait(120);
 
-  // 6) Playlist cache & Library view verification
+  // 6) Playlist full-load (no pagination) & zero-reload playback jump check
+  const bigTracks = [db.get('am_i.t1'), db.get('am_i.t2')];
+  for (let k = 3; k <= 125; k++) {
+    const tid = 'am_i.bulk' + k;
+    const rowObj = { id: tid, apple: true, song: String(2000 + k), title: 'Track #' + k, artist: 'Synth Artist', album: 'Big Playlist', seconds: 210, image: sizeAppleArtUrl(sampleArt, 300) };
+    db.set(tid, rowObj);
+    bigTracks.push(rowObj);
+  }
+  amPlaylistCache.set('p.example', { id: 'p.example', name: 'Late Night Synth', artwork: sampleArt, tracks: bigTracks, syncedAt: Date.now() });
   await openAMPlaylist(0);
   await wait(300);
+  const renderedRowsCount = document.querySelectorAll('#rows .row').length;
+  send('test:pl_full_count ' + renderedRowsCount);
+  $('view').scrollTop = 420;
+  const rowsNodeBefore = $('rows');
+  const scrollBefore = $('view').scrollTop;
+  playAt(1);
+  await wait(150);
+  const noReloadJump = ($('rows') === rowsNodeBefore) && ($('view').scrollTop === scrollBefore) && document.querySelector('#rows .row[data-row-idx="1"]')?.classList.contains('playing');
+  send('test:no_reload_jump ' + (!!noReloadJump));
+  $('view').scrollTop = 0;
+  await wait(120);
   send('test:playlist view ' + page + ' ' + shown[0]?.title);
   send('test:shot:shot_playlist');
   await wait(100);
+
+  // 7) Test foldable/minimizable left sidebar
+  toggleSidebar(true);
+  await wait(280);
+  send('test:sidebar_collapsed ' + document.body.classList.contains('sidebar-collapsed'));
+  send('test:shot:shot_sidebar_collapsed');
+  await wait(100);
+  toggleSidebar(false);
+  await wait(250);
 
   a.pause();
   editList(current);

@@ -82,7 +82,7 @@ partial class Vellune:Form {
    DefaultRequestVersion=HttpVersion.Version20,
    DefaultVersionPolicy=HttpVersionPolicy.RequestVersionOrLower
   };
-  try{c.DefaultRequestHeaders.UserAgent.ParseAdd("Vellune/0.8.1 (https://github.com/PatheticNeatness/Vellune)");}catch{}
+  try{c.DefaultRequestHeaders.UserAgent.ParseAdd("Vellune/0.8.2 (https://github.com/PatheticNeatness/Vellune)");}catch{}
   return c;
  }
  [STAThread] static void Main(){
@@ -567,7 +567,7 @@ partial class Vellune:Form {
      sessionSavedAt=webSess!=null?webSess.SavedAt:0,
      appleCache=appleCacheRaw,
      webFallback=webProfileFallback,
-     version="0.8.1",
+     version="0.8.2",
      downloadDir=DownloadDir,
      defaultDownloadDir=DefaultDownloadDir,
      dataDir=root

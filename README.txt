@@ -1,4 +1,4 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.8.1    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.8.2    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and WebView2Loader.dll next to it. This build uses .NET 10
@@ -6,6 +6,18 @@ Desktop Runtime (x64) and Microsoft Edge WebView2 Runtime. If either runtime
 is missing, install it from Microsoft:
 https://dotnet.microsoft.com/download/dotnet/10.0
 https://developer.microsoft.com/microsoft-edge/webview2/
+
+WHAT IS NEW IN 0.8.2
+- Removed playlist row pagination so playlists load and render as a whole
+  (using CSS content-visibility for smooth scrolling on large playlists).
+- Fixed Settings category rail and card icon alignment.
+- Fixed playlists and track lists reloading with a jump/slide animation when
+  clicking a song to play: active row highlight, equalizer bars, and favorite
+  state now update in-place without rebuilding the view DOM, and view-enter
+  animations only run on actual route changes.
+- Added a foldable/minimizable left navigation sidebar (toggle button in the
+  sidebar header or Ctrl+B, persisted across restarts) with compact icon and
+  playlist artwork rail and adaptive floating mini-player width.
 
 WHAT IS NEW IN 0.8.1
 - Fixed Native FairPlay Sign in again: after successful Apple ID / 2FA
