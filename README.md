@@ -2,7 +2,7 @@
 
 ![Vellune icon](src/icon.png)
 
-Vellune is the Windows x64 desktop music player built on **.NET 10**. Local playback and Apple Music share one library and queue. Version 0.8.0 migrates Vellune from legacy .NET Framework 4.x to modern **.NET 10 (`net10.0-windows`)** with `System.Text.Json`, HTTP/2 + TLS 1.3 `SocketsHttpHandler`, `HighDpiMode.PerMonitorV2`, and single-file publishing; fixes artwork loading across Home, playlists, and tracks (including Apple `{c}`/`{f}` artwork templates, Apple/iCloud cover hosts, `+`-safe query decoding, image validation, and direct HTTPS fallback); and moves the floating mini-player's audio quality badge cleanly beneath the artist name.
+Vellune is the Windows x64 desktop music player built on **.NET 10**. Local playback and Apple Music share one library and queue. Version 0.8.1 fixes Native FairPlay **Sign in again**: the newly authenticated Apple ID now becomes the active native account, and an already-running native player is stopped and reset so playback uses the new account. This release includes the 0.8.0 migration from legacy .NET Framework 4.x to **.NET 10 (`net10.0-windows`)** with `System.Text.Json`, HTTP/2 + TLS 1.3 `SocketsHttpHandler`, `HighDpiMode.PerMonitorV2`, and single-file publishing; artwork loading fixes across Home, playlists, and tracks; and the floating mini-player's repositioned audio quality badge.
 
 ## High-fidelity Apple Music & Takt-style features
 
@@ -23,7 +23,7 @@ An Apple Music subscription, available catalog renditions, and a compatible outp
 
 ## Download
 
-[Download Vellune 0.8.0 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.8.0-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, `WebView2Loader.dll`, and the readme beside it. Requires [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) and [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+[Download Vellune 0.8.1 for Windows x64](https://github.com/PatheticNeatness/Vellune/releases/latest/download/Vellune-0.8.1-Windows-x64.zip). Extract the entire archive and run `Vellune.exe`. Keep `VelluneHelper.exe`, `WebView2Loader.dll`, and the readme beside it. Requires [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) and [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
 ## Startup and WebView2
 

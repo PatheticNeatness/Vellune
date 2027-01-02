@@ -1809,7 +1809,7 @@ $('npMoreBtn').onclick = e => {
 };
 
 // Static Icon Initialization
-$('brand').innerHTML = '<img width="32" height="32" src="/icon.png" alt="">Vellune<span class="ver-tag">0.8.0</span>';
+$('brand').innerHTML = '<img width="32" height="32" src="/icon.png" alt="">Vellune<span class="ver-tag">0.8.1</span>';
 $('glass').innerHTML = icon('search');
 $('navBack').innerHTML = icon('back');
 $('navFwd').innerHTML = icon('fwd');
@@ -1872,7 +1872,7 @@ host.addEventListener('message', e => {
   if (m.rows) { m.rows.forEach(t => db.set(t.id, t)); rebuildDownloadIndex(); }
   if (m.kind === 'init') {
     configured = !!m.configured;
-    appInfo.version = m.version || '0.8.0';
+    appInfo.version = m.version || '0.8.1';
     appInfo.downloadDir = m.downloadDir || '';
     appInfo.defaultDownloadDir = m.defaultDownloadDir || '';
     appInfo.dataDir = m.dataDir || '';

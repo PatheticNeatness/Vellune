@@ -1,4 +1,4 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.8.0    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.8.1    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and WebView2Loader.dll next to it. This build uses .NET 10
@@ -6,6 +6,12 @@ Desktop Runtime (x64) and Microsoft Edge WebView2 Runtime. If either runtime
 is missing, install it from Microsoft:
 https://dotnet.microsoft.com/download/dotnet/10.0
 https://developer.microsoft.com/microsoft-edge/webview2/
+
+WHAT IS NEW IN 0.8.1
+- Fixed Native FairPlay Sign in again: after successful Apple ID / 2FA
+  authentication, the newly signed-in account becomes the active default even
+  when another native account already existed. Any running native player is
+  stopped and reset so subsequent playback uses the newly authenticated account.
 
 WHAT IS NEW IN 0.8.0
 - Migrated Vellune from legacy .NET Framework 4.x to modern .NET 10

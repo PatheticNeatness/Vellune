@@ -271,9 +271,26 @@ func cmdLogin(args []string) error {
 			break
 		}
 	}
+	if err := selectSignedInAccount(mgr, res); err != nil {
+		return err
+	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(res)
+}
+
+type defaultAccountSetter interface {
+	SetDefault(selector string) error
+}
+
+// Vellune exposes one native FairPlay account. When the user chooses Sign in
+// again, the newly authenticated Apple ID must become the active default even
+// if an older account already existed in the helper's account store.
+func selectSignedInAccount(mgr defaultAccountSetter, res amcore.LoginResult) error {
+	if res.Account == nil || strings.TrimSpace(res.Account.ID) == "" {
+		return nil
+	}
+	return mgr.SetDefault(strings.TrimSpace(res.Account.ID))
 }
 
 func cmdCheck(args []string) error {

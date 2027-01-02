@@ -304,8 +304,13 @@ partial class Vellune {
   else{try{await Task.Run(()=>p.WaitForExit());}catch{}}
   lock(nativeLoginLock){if(nativeLogin!=p)return;nativeLogin=null;nativeLoginInput=null;if(nativeCode!=null){nativeCode.TrySetCanceled();nativeCode=null;}}
   string err="";lock(nativeLoginLock)err=errors.ToString();
+  bool loginOk=exited&&p.ExitCode==0,stoppedPlayer=false;
+  if(loginOk){
+   lock(nativeStateLock)stoppedPlayer=nativeActive||(nativePlayer!=null&&!nativePlayer.HasExited);
+   if(stoppedPlayer)StopNativePlayer();
+  }
   await RefreshNativeStatus();
-  if(exited&&p.ExitCode==0)Send(new{kind="nativeLoginDone"});
+  if(loginOk)Send(new{kind="nativeLoginDone",stopped=stoppedPlayer});
   else Send(new{kind="nativeLoginError",text=!exited?"Native sign-in timed out":SafeError(err,p.ExitCode)});
   try{p.Dispose();}catch{}
  }

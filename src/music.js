@@ -156,7 +156,7 @@ let S = {
 };
 let db = new Map();
 let downloadedBySong = new Map();
-let appInfo = { version: '0.8.0', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
+let appInfo = { version: '0.8.1', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
 let accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
 let cacheStatsData = null;
 
@@ -1954,7 +1954,12 @@ function nativeEvent(m) {
   if (m.kind === 'native2fa') { nativeCode(m.resent); return true; }
   if (m.kind === 'nativeLoginDone') {
     if (['nativeSignIn', 'nativeCode'].includes($('modal').dataset.kind)) $('modal').close();
-    native.loading = false; note('Native FairPlay connected.');
+    native.loading = false;
+    if (m.stopped && (track()?.apple || track()?.nativeLocal)) {
+      serial++;
+      remote = { paused: true, currentTime: 0, duration: track()?.seconds || 0, quality: null };
+    }
+    note('Native FairPlay connected.');
     render(); player(); return true;
   }
   if (m.kind === 'nativeLoginError') {
