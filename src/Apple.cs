@@ -429,6 +429,8 @@ partial class Vellune {
  // ---- Synced Lyrics (Apple Music TTML + LRCLIB fallback + disk cache, matching Takt) ----
  static readonly Regex TtmlPRegex=new Regex(@"<p\b([^>]*)>(.*?)</p>",RegexOptions.Singleline|RegexOptions.IgnoreCase);
  static readonly Regex TtmlAttrRegex=new Regex(@"([a-zA-Z0-9:_-]+)\s*=\s*(?:""([^""]*)""|'([^']*)')");
+ static readonly Regex TtmlSpanBeginRegex=new Regex(@"<span\b[^>]*\bbegin\s*=\s*(?:""([^""]*)""|'([^']*)')",RegexOptions.Singleline|RegexOptions.IgnoreCase);
+ static readonly Regex TtmlSpanEndRegex=new Regex(@"<span\b[^>]*\bend\s*=\s*(?:""([^""]*)""|'([^']*)')",RegexOptions.Singleline|RegexOptions.IgnoreCase);
  static readonly Regex TagStripRegex=new Regex(@"<[^>]+>");
  static readonly Regex MultiSpaceRegex=new Regex(@"\s+");
  static readonly Regex LrcTagRegex=new Regex(@"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]");
@@ -449,6 +451,12 @@ partial class Vellune {
   if(v.EndsWith("ms",StringComparison.OrdinalIgnoreCase)){
    return double.TryParse(v.Substring(0,v.Length-2),NumberStyles.Float,CultureInfo.InvariantCulture,out d)?(long)d:-1;
   }
+  if(v.EndsWith("min",StringComparison.OrdinalIgnoreCase)){
+   return double.TryParse(v.Substring(0,v.Length-3),NumberStyles.Float,CultureInfo.InvariantCulture,out d)?(long)(d*60000.0):-1;
+  }
+  if(v.EndsWith("m",StringComparison.OrdinalIgnoreCase)){
+   return double.TryParse(v.Substring(0,v.Length-1),NumberStyles.Float,CultureInfo.InvariantCulture,out d)?(long)(d*60000.0):-1;
+  }
   if(v.EndsWith("s",StringComparison.OrdinalIgnoreCase)){
    return double.TryParse(v.Substring(0,v.Length-1),NumberStyles.Float,CultureInfo.InvariantCulture,out d)?(long)(d*1000.0):-1;
   }
@@ -462,7 +470,7 @@ partial class Vellune {
     return m*60000L+(long)(s*1000.0);
    return -1;
   }
-  if(parts.Length==3){
+  if(parts.Length>=3){
    long h,m;double s;
    if(long.TryParse(parts[0],NumberStyles.Integer,CultureInfo.InvariantCulture,out h)&&long.TryParse(parts[1],NumberStyles.Integer,CultureInfo.InvariantCulture,out m)&&double.TryParse(parts[2],NumberStyles.Float,CultureInfo.InvariantCulture,out s))
     return h*3600000L+m*60000L+(long)(s*1000.0);
@@ -484,6 +492,22 @@ partial class Vellune {
     if(k=="begin")beginMs=ParseTtmlTimestamp(val);
     else if(k=="end")endMs=ParseTtmlTimestamp(val);
    }
+   // Apple syllable-lyrics TTML often carries begin/end only on child <span> elements
+   if(beginMs<0){
+    var sb=TtmlSpanBeginRegex.Match(inner);
+    if(sb.Success){
+     string val=sb.Groups[1].Success?sb.Groups[1].Value:sb.Groups[2].Value;
+     beginMs=ParseTtmlTimestamp(val);
+    }
+   }
+   if(endMs<0){
+    var seMatches=TtmlSpanEndRegex.Matches(inner);
+    if(seMatches.Count>0){
+     var last=seMatches[seMatches.Count-1];
+     string val=last.Groups[1].Success?last.Groups[1].Value:last.Groups[2].Value;
+     endMs=ParseTtmlTimestamp(val);
+    }
+   }
    string text=DecodeXmlEntities(TagStripRegex.Replace(inner," ").Replace("\r"," ").Replace("\n"," "));
    text=MultiSpaceRegex.Replace(text," ").Trim();
    if(text.Length==0)continue;
@@ -491,6 +515,13 @@ partial class Vellune {
    list.Add(new LyricLineItem{startMs=beginMs,endMs=endMs,text=text});
   }
   if(isSynced){
+   // Fill any missing line start from the previous line's end so every line in a synced track is tappable
+   for(int i=0;i<list.Count;i++){
+    if(list[i].startMs<0){
+     if(i>0&&list[i-1].endMs>=0)list[i].startMs=list[i-1].endMs;
+     else if(i>0&&list[i-1].startMs>=0)list[i].startMs=list[i-1].startMs;
+    }
+   }
    list.Sort((a,b)=>(a.startMs<0?long.MaxValue:a.startMs).CompareTo(b.startMs<0?long.MaxValue:b.startMs));
   }
   return list;
@@ -587,7 +618,7 @@ partial class Vellune {
   string title=Str(m,"title"),artist=Str(m,"artist"),album=Str(m,"album");
   double seconds=Num(m,"seconds",0);
 
-  string cacheKey="lyrics_"+(String.IsNullOrEmpty(songId)?trackKey:songId);
+  string cacheKey="lyrics2_"+(String.IsNullOrEmpty(songId)?trackKey:songId);
   string cachedJson=await Task.Run(()=>ReadCacheEntry(cacheKey));
   if(!String.IsNullOrEmpty(cachedJson)){
    try{

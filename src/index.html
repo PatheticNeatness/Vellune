@@ -40,9 +40,9 @@
   <button id="jumpBottom" class="list-jump-btn" title="Jump to bottom" aria-label="Jump to bottom"></button>
 </div>
 
-<footer id="miniPlayer" aria-label="Mini Player">
+<footer id="miniPlayer" aria-label="Mini Player" title="Double-click to maximize player">
   <canvas id="miniMesh"></canvas>
-  <div class="left now-trigger" id="now" tabindex="0" role="button" title="Open Full-Screen Now Playing" aria-label="Open Full-Screen Now Playing"></div>
+  <div class="left now-trigger" id="now" tabindex="0" aria-label="Current Track"></div>
   <div>
     <div class="controls" id="transport"></div>
     <div class="line time">
@@ -53,10 +53,10 @@
   </div>
   <div class="line" id="right">
     <button id="lyricsQuick" title="Synced Lyrics"></button>
-    <button id="words" title="Full-Screen Now Playing"></button>
     <button id="queue" title="Play Queue"></button>
     <button id="mute" title="Mute"></button>
     <input id="vol" type="range" max="100" aria-label="Volume">
+    <button id="words" class="mini-expand-btn" title="Maximize player (or double-click mini-player)" aria-label="Maximize player"></button>
   </div>
 </footer>
 

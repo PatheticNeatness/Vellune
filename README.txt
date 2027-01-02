@@ -1,4 +1,4 @@
-VELLUNE FOR WINDOWS    |    Desktop 0.8.3    |    Windows x64
+VELLUNE FOR WINDOWS    |    Desktop 0.8.4    |    Windows x64
 
 Extract the entire ZIP to a writable folder and open Vellune.exe. Keep
 VelluneHelper.exe and WebView2Loader.dll next to it. This build uses .NET 10
@@ -6,6 +6,29 @@ Desktop Runtime (x64) and Microsoft Edge WebView2 Runtime. If either runtime
 is missing, install it from Microsoft:
 https://dotnet.microsoft.com/download/dotnet/10.0
 https://developer.microsoft.com/microsoft-edge/webview2/
+
+WHAT IS NEW IN 0.8.4
+- Replaced heavy clip-path transition with a crisp, GPU-composited transform
+  and reduced-resolution mesh canvas for snappy 60+ fps full-screen player
+  maximize/minimize animations.
+- Fixed clicking Play on a track restored at startup: pressing Play now starts
+  playback cleanly (or queues auto-start with a clear connecting notice while
+  Apple Music/FairPlay finishes initializing).
+- Added hover Play/Pause overlay icons on track artwork (and track numbers on
+  album tracklists).
+- Maximizing the player now triggers by double-clicking anywhere on the
+  mini-player area or clicking the dedicated maximize button on the right.
+- Fixed Apple Music syllable-TTML lyrics timestamp parsing (reading child
+  <span> begin/end timestamps) and made clicking any synced lyric line seek
+  reliably and start/resume playback immediately.
+- Fixed seeking in the maximized player and native helper: eliminated bare
+  "internal" errors, stopped non-fatal warnings from dropping live progress
+  updates, debounced scrub input, queued seeks made while loading, and added
+  immediate position updates on seek.
+- Fixed online Apple Music Play/Pause button desynchronization via strict
+  serial filtering, immediate helper state emissions on pause/resume/seek,
+  loading-state preservation, and brief command-lock debouncing.
+- Moved audio quality badges in song lists directly beneath the artist name.
 
 WHAT IS NEW IN 0.8.3
 - Automatic startup session resume & library sync with live progress indicator:

@@ -339,29 +339,47 @@ partial class Vellune {
   try{m=ParseJsonDict(line);}catch{return;}
   if(m==null)return;
   string kind=Str(m,"event");
+  string evSerial=Str(m,"serial");
   if(kind=="state"){
-   bool active;
-   lock(nativeStateLock){active=nativeActive&&nativePlayerState==state&&state.Generation==nativeGeneration;}
-   if(!active)return;
    string serial;
-   lock(nativeStateLock)serial=nativePlayerSerial;
-   Send(new{kind="status",serial=serial,playing=Flag(m,"playing"),position=Num(m,"position"),duration=Num(m,"duration")});
+   lock(nativeStateLock){
+    if(!nativeActive||nativePlayerState!=state||state.Generation!=nativeGeneration)return;
+    serial=nativePlayerSerial;
+    if(state.Mode=="stream"&&evSerial.Length>0&&evSerial!=serial)return;
+   }
+   Send(new{kind="status",serial=serial,playing=Flag(m,"playing"),loading=Flag(m,"loading"),position=Num(m,"position"),duration=Num(m,"duration")});
   }else if(kind=="ended"){
    string serial;
-   lock(nativeStateLock){if(!nativeActive||nativePlayerState!=state||state.Generation!=nativeGeneration)return;nativeActive=false;serial=nativePlayerSerial;}
+   lock(nativeStateLock){
+    if(!nativeActive||nativePlayerState!=state||state.Generation!=nativeGeneration)return;
+    serial=nativePlayerSerial;
+    if(state.Mode=="stream"&&evSerial.Length>0&&evSerial!=serial)return;
+    nativeActive=false;
+   }
    Send(new{kind="ended",serial=serial});
    if(state.Mode=="file")StopNativePlayer();
   }else if(kind=="info"){
-   string serial;bool active;
-   lock(nativeStateLock){active=nativeActive&&nativePlayerState==state&&state.Generation==nativeGeneration;serial=nativePlayerSerial;}
-   if(!active)return;
+   string serial;
+   lock(nativeStateLock){
+    if(!nativeActive||nativePlayerState!=state||state.Generation!=nativeGeneration)return;
+    serial=nativePlayerSerial;
+    if(state.Mode=="stream"&&evSerial.Length>0&&evSerial!=serial)return;
+   }
    var path=Obj(m.ContainsKey("path")?m["path"]:null);
    Send(new{kind="nativeQuality",serial=serial,path=path,source=path==null?null:Obj(path["source"]),decoded=path==null?null:Obj(path["decoded"]),output=path==null?null:Obj(path["output"])});
+  }else if(kind=="warn"){
+   lock(nativeStateLock){
+    if(!nativeActive||nativePlayerState!=state||state.Generation!=nativeGeneration)return;
+    if(state.Mode=="stream"&&evSerial.Length>0&&evSerial!=nativePlayerSerial)return;
+   }
+   string msg=Str(m,"message");
+   if(msg.Length>0)Send(new{kind="note",text=msg,timeout=4500});
   }else if(kind=="error"){
-   bool active;
-   lock(nativeStateLock){active=nativeActive&&nativePlayerState==state&&state.Generation==nativeGeneration;}
-   if(!active)return;
-   lock(nativeStateLock){nativeActive=false;}
+   lock(nativeStateLock){
+    if(!nativeActive||nativePlayerState!=state||state.Generation!=nativeGeneration)return;
+    if(state.Mode=="stream"&&evSerial.Length>0&&evSerial!=nativePlayerSerial)return;
+    nativeActive=false;
+   }
    state.ErrorSent=true;
    Send(new{kind="appleError",text=Str(m,"message","Native playback failed")});
   }
@@ -422,8 +440,11 @@ partial class Vellune {
   }else{
    lock(nativeStateLock)if(nativePlayerState!=null)nativePlayerState.ErrorSent=false;
   }
+  double startSeconds=Math.Max(0,Num(m,"seconds",0));
   lock(nativeStateLock){nativePlayerConfig=config;nativeBitPerfect=bitPerfect;nativeActive=true;nativePlayerSerial=serial;}
-  SendNativePlayer(new Dictionary<string,object>{{"cmd","play"},{"serial",serial},{"song",song},{"volume",volume}});
+  var playMsg=new Dictionary<string,object>{{"cmd","play"},{"serial",serial},{"song",song},{"volume",volume}};
+  if(startSeconds>0)playMsg["seconds"]=startSeconds;
+  SendNativePlayer(playMsg);
   Send(new{kind="note",text="Loading Apple Music in "+quality+(bitPerfect?" · bit-perfect":"")+"…"});
   await Task.CompletedTask;
  }
@@ -439,7 +460,9 @@ partial class Vellune {
   string device=CleanMeta(m.ContainsKey("device")?m["device"]:"",260);
   string dsp=NativeDsp(m);
   bool bitPerfect=Flag(m,"bitPerfect");double volume=bitPerfect?1:Clamp(Num(m,"volume",1),0,1);
+  double startSeconds=Math.Max(0,Num(m,"seconds",0));
   string args="playfile --file "+Q(t.path)+" --volume "+volume.ToString("0.###",CultureInfo.InvariantCulture);
+  if(startSeconds>0)args+=" --start "+startSeconds.ToString("0.###",CultureInfo.InvariantCulture);
   if(device.Length>0)args+=" --device "+Q(device);
   if(bitPerfect)args+=" --bitperfect";
   StartNativePlayerProcess(args,"file","",dsp.Length>0?new Dictionary<string,string>{{"VELLUNE_DSP",dsp}}:null);

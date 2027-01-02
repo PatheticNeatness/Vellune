@@ -159,7 +159,7 @@ let S = {
 };
 let db = new Map();
 let downloadedBySong = new Map();
-let appInfo = { version: '0.8.3', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
+let appInfo = { version: '0.8.4', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
 let accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
 let cacheStatsData = null;
 
@@ -180,7 +180,11 @@ let settingsTab = 'account';
 let libraryTab = 'songs';
 let libraryFilter = 'all';       // all | downloaded | local | apple
 let progress = '', storefront = '', session = 0;
-let remote = { paused: true, currentTime: 0, duration: 0, quality: null };
+let remote = {
+  paused: true, loading: false, loaded: false, currentTime: 0, duration: 0, quality: null,
+  _ts: 0, seekLockUntil: 0, seekTarget: 0, cmdLockUntil: 0, expectedPaused: null
+};
+let pendingAutoPlay = false, pendingAutoPlayPos = 0;
 let serial = 0, requestId = 0, pending = new Map(), cachePending = new Map(), lyricsPending = new Map();
 let native = { available: false, loading: true, signedIn: false, name: '', region: '' };
 let nativeDevices = null, downloads = {}, downloadRefresh = 0;
@@ -2310,6 +2314,23 @@ function renderSettingsHtml() {
   return '<div class="line toolbar"><h2>Settings</h2></div><div class="settings-shell">' + rail + panel + '</div>';
 }
 
+function maybeStartPendingPlayback() {
+  if (!pendingAutoPlay) return;
+  const t = track();
+  if (!t) { pendingAutoPlay = false; return; }
+  if (getDownloadedTrack(t)) {
+    if (native.loading) return;
+    const pos = pendingAutoPlayPos;
+    pendingAutoPlay = false; pendingAutoPlayPos = 0;
+    cloudPlay(pos);
+    return;
+  }
+  if (resumingSession || native.loading) return;
+  const pos = pendingAutoPlayPos;
+  pendingAutoPlay = false; pendingAutoPlayPos = 0;
+  cloudPlay(pos);
+}
+
 // ---- Events from C# Host ----
 function nativeEvent(m) {
   if (m.kind === 'native') {
@@ -2317,6 +2338,7 @@ function nativeEvent(m) {
     if (!native.available) native.signedIn = false;
     if (page === 'apple' || page === 'settings') render();
     player();
+    maybeStartPendingPlayback();
     return true;
   }
   if (m.kind === 'nativeLoginStarted') { note('Contacting Apple…'); return true; }
@@ -2430,6 +2452,7 @@ function nativeEvent(m) {
     }
     saveAppleCache();
     if (page === 'settings' || page === 'apple' || justConnected) render();
+    maybeStartPendingPlayback();
     return true;
   }
   return false;
@@ -2461,6 +2484,7 @@ function cloudEvent(m) {
       }
       nav();
       if (['home', 'library', 'apple', 'settings', 'heart', 'album', 'artist'].includes(page)) render();
+      maybeStartPendingPlayback();
       return;
     }
     case 'sessionOffline':
@@ -2470,6 +2494,7 @@ function cloudEvent(m) {
       if (m.savedAt) accountInfo.savedAt = m.savedAt;
       updateSyncProgressBar();
       render();
+      maybeStartPendingPlayback();
       return;
     case 'connected':
       connected = configured = true;
@@ -2482,10 +2507,11 @@ function cloudEvent(m) {
       syncAM(false);
       loadHome(true, true);
       if (page === 'apple' || page === 'home' || page === 'library') render();
+      maybeStartPendingPlayback();
       return;
     case 'disconnected':
     case 'authExpired': {
-      serial++; session++; connected = configured = false; resumingSession = false; progress = storefront = '';
+      serial++; session++; connected = configured = false; resumingSession = false; pendingAutoPlay = false; progress = storefront = '';
       accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
       amSongs = []; amLists = []; amAlbums = []; amArtists = []; amLibrarySyncedAt = 0;
       amFavCatalogIds.clear(); amFavLibraryIds.clear(); favCheckedKeys.clear();
@@ -2493,7 +2519,7 @@ function cloudEvent(m) {
       updateSyncProgressBar();
       const t = track();
       if (t && !t.nativeLocal && !getDownloadedTrack(t)) {
-        serial++; am('stop'); remote.paused = true; remote.quality = null; current = ''; S.idx = -1;
+        serial++; am('stop'); remote.paused = true; remote.loading = false; remote.loaded = false; remote.quality = null; current = ''; S.idx = -1;
         a.removeAttribute('src'); a.load();
       }
       for (const [id, row] of db) if (row.apple) db.delete(id);
@@ -2505,52 +2531,165 @@ function cloudEvent(m) {
     }
     case 'status': {
       if (!isAM() || String(serial) !== m.serial) return;
-      const before = remote.paused, oldQuality = remote.quality;
-      remote = { paused: !m.playing, currentTime: m.position, duration: m.duration || track()?.seconds || 0, quality: oldQuality, _ts: performance.now() };
-      if (before && !remote.paused) a.onplaying();
+      const now = performance.now();
+      const before = remote.paused;
+      const isLoading = !!m.loading;
+      const helperPaused = !m.playing;
+
+      remote.loaded = true;
+      remote.loading = isLoading;
+
+      // Prevent play/pause button flicker from stale in-flight 250ms status ticks
+      if (now < (remote.cmdLockUntil || 0) && remote.expectedPaused !== null) {
+        if (helperPaused === remote.expectedPaused) {
+          remote.cmdLockUntil = 0;
+          remote.expectedPaused = null;
+          remote.paused = helperPaused;
+        } else {
+          remote.paused = remote.expectedPaused;
+        }
+      } else if (isLoading && !remote.paused) {
+        // Keep playing visual state steady while an online stream finishes resolving/buffering
+        remote.paused = false;
+      } else {
+        remote.cmdLockUntil = 0;
+        remote.expectedPaused = null;
+        remote.paused = helperPaused;
+      }
+
+      // Prevent progress bar rubber-banding back to pre-seek position while helper seeks
+      const incomingPos = Number(m.position) || 0;
+      if (now < (remote.seekLockUntil || 0)) {
+        if (Math.abs(incomingPos - (remote.seekTarget || 0)) <= 2.5) {
+          remote.seekLockUntil = 0;
+          remote.currentTime = incomingPos;
+        }
+      } else {
+        remote.currentTime = incomingPos;
+      }
+
+      remote.duration = (Number(m.duration) > 0 ? Number(m.duration) : 0) || track()?.seconds || remote.duration || 0;
+      remote._ts = now;
+
+      if (before && !remote.paused && !isLoading) a.onplaying();
       if (before !== remote.paused) player(); else tick();
       return;
     }
     case 'ended':
-      if (isAM() && String(serial) === m.serial) { remote.paused = true; remote.currentTime = remote.duration; a.onended(); }
+      if (isAM() && String(serial) === m.serial) {
+        remote.paused = true; remote.loading = false; remote.loaded = false;
+        remote.cmdLockUntil = 0; remote.expectedPaused = null; remote.seekLockUntil = 0;
+        remote.currentTime = remote.duration;
+        a.onended();
+      }
       return;
     case 'appleError':
-      remote.paused = true; remote.quality = null; player(); note(m.text, 6000);
+      pendingAutoPlay = false;
+      remote.paused = true; remote.loading = false; remote.loaded = false; remote.quality = null;
+      remote.cmdLockUntil = 0; remote.expectedPaused = null; remote.seekLockUntil = 0;
+      player(); note(m.text, 6000);
       return;
   }
 }
 
-async function cloudPlay() {
+async function cloudPlay(startSeconds = 0) {
   const t = track();
   if (!t) return;
+  const startAt = Math.max(0, Number(startSeconds) || 0);
   const n = ++serial;
+  pendingAutoPlay = false;
+  pendingAutoPlayPos = 0;
   // Offline-first: if a downloaded ALAC file exists on disk for this song, play it locally!
   const dlTrack = getDownloadedTrack(t);
   if (dlTrack) {
-    remote = { paused: true, currentTime: 0, duration: dlTrack.seconds || t.seconds || 0, quality: null };
+    if (!native.available) {
+      if (native.loading) { pendingAutoPlay = true; pendingAutoPlayPos = startAt; note('Initializing audio engine… playback will start shortly'); return; }
+      note('VelluneHelper.exe is missing. Restore it to play downloaded ALAC files.');
+      return;
+    }
+    const now = performance.now();
+    remote = {
+      paused: false, loading: true, loaded: true,
+      currentTime: startAt, duration: dlTrack.seconds || t.seconds || 0, quality: null,
+      _ts: now, seekLockUntil: startAt > 0 ? now + 1200 : 0, seekTarget: startAt,
+      cmdLockUntil: now + 900, expectedPaused: false
+    };
     const bp = wantsBitPerfect(dlTrack);
-    am('playfile', {
+    const payload = {
       serial: String(n), id: dlTrack.id, song: dlTrack.song || t.song || '',
       volume: String(bp ? 1 : (a.muted ? 0 : a.volume)),
       device: S.device || '', bitPerfect: bp, dsp: dspConfig()
-    });
+    };
+    if (startAt > 0) payload.seconds = String(startAt);
+    am('playfile', payload);
+    player();
     return;
   }
-  if (!connected) { note('This song is not downloaded. Connect Apple Music to stream.'); go('apple'); return; }
-  if (!t.song) await resolveCatalog(t);
+  if (resumingSession || native.loading) {
+    pendingAutoPlay = true;
+    pendingAutoPlayPos = startAt;
+    note('Connecting to Apple Music… playback will start automatically');
+    return;
+  }
+  if (!connected) {
+    if (configured) {
+      resumingSession = true;
+      pendingAutoPlay = true;
+      pendingAutoPlayPos = startAt;
+      updateSyncProgressBar();
+      am('accountInfo');
+      note('Reconnecting to Apple Music… playback will start shortly');
+      return;
+    }
+    note('This song is not downloaded. Connect Apple Music to stream.');
+    go('apple');
+    return;
+  }
+  if (!t.song) {
+    note('Resolving Apple Music track…');
+    await resolveCatalog(t);
+  }
   if (n !== serial || t !== track() || !connected) return;
   if (!t.song) return note('No Apple catalog match for this track.');
   if (!native.available) { note('VelluneHelper.exe is missing. Native FairPlay is required for Apple Music playback.'); return; }
   if (!native.signedIn) { note('Sign in to Native FairPlay to play Apple Music.'); nativeSignIn(); return; }
-  remote = { paused: true, currentTime: 0, duration: t.seconds || 0, quality: null };
+  const now = performance.now();
+  remote = {
+    paused: false, loading: true, loaded: true,
+    currentTime: startAt, duration: t.seconds || 0, quality: null,
+    _ts: now, seekLockUntil: startAt > 0 ? now + 1500 : 0, seekTarget: startAt,
+    cmdLockUntil: now + 1200, expectedPaused: false
+  };
   const bp = wantsBitPerfect(t);
-  am('play', {
+  const payload = {
     serial: String(n), song: String(t.song), quality: effectiveQuality(),
     device: S.device || '', bitPerfect: bp,
     volume: String(bp ? 1 : (a.muted ? 0 : a.volume)), dsp: dspConfig()
-  });
+  };
+  if (startAt > 0) payload.seconds = String(startAt);
+  am('play', payload);
+  player();
 }
-function seekTo(sec) { if (isAM()) am('seek', { seconds: String(sec) }); else a.currentTime = sec; }
+function seekTo(sec) {
+  const dur = media().duration || track()?.seconds || 0;
+  const target = clamp(Number(sec) || 0, 0, dur > 0 ? dur : Math.max(0, Number(sec) || 0));
+  if (isAM()) {
+    if (!remote.loaded) {
+      cloudPlay(target);
+      return;
+    }
+    const now = performance.now();
+    remote.currentTime = target;
+    remote._ts = now;
+    remote.seekTarget = target;
+    remote.seekLockUntil = now + 1100;
+    am('seek', { seconds: String(target) });
+    tick();
+  } else {
+    a.currentTime = target;
+    tick();
+  }
+}
 function cloudVolume() { if (!isAM() || volumeLocked()) return; am('volume', { volume: String(a.muted ? 0 : a.volume) }); }
 function updateSyncButton() {
   const b = $('syncTop');

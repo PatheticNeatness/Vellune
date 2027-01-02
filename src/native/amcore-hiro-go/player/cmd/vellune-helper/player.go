@@ -102,8 +102,13 @@ func playerErrorText(err error) string {
 		return "Playback preparation timed out"
 	case errors.Is(err, context.Canceled):
 		return "Playback was cancelled"
+	case errors.Is(err, player.ErrLiveStream):
+		return "Live streams cannot be seeked"
 	}
-	if d := playback.Diagnose(err); d.Code != "" {
+	if strings.Contains(strings.ToLower(err.Error()), "nothing loaded") {
+		return "Waiting for track to finish loading"
+	}
+	if d := playback.Diagnose(err); d.Code != "" && d.Code != "internal" {
 		if d.Status != 0 {
 			return fmt.Sprintf("%s (HTTP %d)", d.Code, d.Status)
 		}
@@ -138,12 +143,13 @@ func configureNativeOutput(ctx context.Context, engine *player.Engine, device st
 }
 
 type protocolPlayState struct {
-	mu       sync.Mutex
-	serial   string
-	started  time.Time
-	lastErr  string
-	lastInfo string
-	lastEnd  string
+	mu          sync.Mutex
+	serial      string
+	started     time.Time
+	lastErr     string
+	lastInfo    string
+	lastEnd     string
+	pendingSeek *time.Duration
 }
 
 func (s *protocolPlayState) set(serial string) {
@@ -152,7 +158,28 @@ func (s *protocolPlayState) set(serial string) {
 	if s.serial != serial {
 		s.serial, s.started = serial, time.Now()
 		s.lastErr, s.lastInfo, s.lastEnd = "", "", ""
+		s.pendingSeek = nil
 	}
+}
+
+func (s *protocolPlayState) setPendingSeek(serial string, pos time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.serial == serial {
+		d := pos
+		s.pendingSeek = &d
+	}
+}
+
+func (s *protocolPlayState) takePendingSeek(serial string) (time.Duration, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.serial != serial || s.pendingSeek == nil {
+		return 0, false
+	}
+	d := *s.pendingSeek
+	s.pendingSeek = nil
+	return d, true
 }
 
 func (s *protocolPlayState) get() (string, time.Time) {
@@ -307,31 +334,78 @@ func cmdPlayer(ctx context.Context, args []string) error {
 				engine.SetVolume(clampedVolume(*cmd.Volume))
 			}
 			serial, song := cmd.Serial, strings.TrimSpace(cmd.Song)
+			startAt := time.Duration(0)
+			if cmd.Seconds > 0 {
+				startAt = time.Duration(cmd.Seconds * float64(time.Second))
+			}
+			emitNativeState(sink, serial, false, true, startAt, 0, false, false)
 			go func() {
 				startCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 				defer cancel()
-				err := p.Play(startCtx, amsdk.SongFromID(song))
-				if err != nil && state.isCurrent(serial) {
-					sink.write("error", map[string]any{"serial": serial, "message": playerErrorText(err)})
+				var err error
+				if startAt > 0 {
+					err = p.PlayAt(startCtx, startAt, amsdk.SongFromID(song))
+				} else {
+					err = p.Play(startCtx, amsdk.SongFromID(song))
 				}
+				if err != nil {
+					if state.isCurrent(serial) && !errors.Is(err, context.Canceled) {
+						sink.write("error", map[string]any{"serial": serial, "message": playerErrorText(err)})
+					}
+					return
+				}
+				if !state.isCurrent(serial) {
+					return
+				}
+				if queuedPos, ok := state.takePendingSeek(serial); ok {
+					_ = p.Seek(queuedPos)
+				}
+				st := p.State()
+				emitNativeState(sink, serial, st.Playing, st.Loading, st.Position, st.Duration, st.Ended, st.Starved)
 			}()
 		case "pause":
+			serial, _ := state.get()
 			if err := p.Pause(); err != nil {
-				serial, _ := state.get()
-				sink.write("error", map[string]any{"serial": serial, "message": playerErrorText(err)})
+				if serial != "" && !strings.Contains(strings.ToLower(err.Error()), "nothing loaded") {
+					sink.write("warn", map[string]any{"serial": serial, "message": playerErrorText(err)})
+				}
+			} else if serial != "" {
+				st := p.State()
+				emitNativeState(sink, serial, st.Playing, st.Loading, st.Position, st.Duration, st.Ended, st.Starved)
 			}
 		case "resume":
+			serial, _ := state.get()
 			if err := p.Resume(); err != nil {
-				serial, _ := state.get()
-				sink.write("error", map[string]any{"serial": serial, "message": playerErrorText(err)})
+				if serial != "" && !strings.Contains(strings.ToLower(err.Error()), "nothing loaded") {
+					sink.write("warn", map[string]any{"serial": serial, "message": playerErrorText(err)})
+				}
+			} else if serial != "" {
+				st := p.State()
+				emitNativeState(sink, serial, st.Playing, st.Loading, st.Position, st.Duration, st.Ended, st.Starved)
 			}
 		case "seek":
 			if cmd.Seconds < 0 {
+				cmd.Seconds = 0
+			}
+			serial, _ := state.get()
+			target := time.Duration(cmd.Seconds * float64(time.Second))
+			curState := p.State()
+			if curState.Loading {
+				state.setPendingSeek(serial, target)
+				if serial != "" {
+					emitNativeState(sink, serial, curState.Playing, true, target, curState.Duration, false, false)
+				}
 				return true
 			}
-			if err := p.Seek(time.Duration(cmd.Seconds * float64(time.Second))); err != nil {
-				serial, _ := state.get()
-				sink.write("error", map[string]any{"serial": serial, "message": playerErrorText(err)})
+			if err := p.Seek(target); err != nil {
+				if strings.Contains(strings.ToLower(err.Error()), "nothing loaded") {
+					state.setPendingSeek(serial, target)
+				} else if serial != "" && !errors.Is(err, context.Canceled) {
+					sink.write("warn", map[string]any{"serial": serial, "message": playerErrorText(err)})
+				}
+			} else if serial != "" {
+				st := p.State()
+				emitNativeState(sink, serial, st.Playing, st.Loading, st.Position, st.Duration, st.Ended, st.Starved)
 			}
 		case "volume":
 			if cmd.Volume == nil {
@@ -339,14 +413,14 @@ func cmdPlayer(ctx context.Context, args []string) error {
 			}
 			if *bitPerfect {
 				serial, _ := state.get()
-				sink.write("error", map[string]any{"serial": serial, "message": "Bit-perfect output keeps digital volume at 100%; use the device volume"})
+				sink.write("warn", map[string]any{"serial": serial, "message": "Bit-perfect output keeps digital volume at 100%; use the device volume"})
 				return true
 			}
 			engine.SetVolume(clampedVolume(*cmd.Volume))
 		case "dsp":
 			if err := applyVelluneDSP(engine, cmd.DSP); err != nil {
 				serial, _ := state.get()
-				sink.write("error", map[string]any{"serial": serial, "message": "Sound processing settings could not be applied"})
+				sink.write("warn", map[string]any{"serial": serial, "message": "Sound processing settings could not be applied"})
 			}
 		case "stop":
 			p.Stop()
@@ -369,10 +443,11 @@ func cmdPlayFile(ctx context.Context, args []string) error {
 	fs.SetOutput(io.Discard)
 	file := fs.String("file", "", "local audio file")
 	volume := fs.Float64("volume", 1, "volume")
+	start := fs.Float64("start", 0, "start position in seconds")
 	device := fs.String("device", "", "audio output device")
 	bitPerfect := fs.Bool("bitperfect", false, "exclusive bit-perfect output")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *file == "" || math.IsNaN(*volume) || *volume < 0 || *volume > 1 {
-		return errors.New("usage: vellune-helper playfile --file <path> [--volume 0..1] [--device <id>] [--bitperfect]")
+		return errors.New("usage: vellune-helper playfile --file <path> [--volume 0..1] [--start <sec>] [--device <id>] [--bitperfect]")
 	}
 	if *bitPerfect && *volume != 1 {
 		return player.ErrBitPerfect
@@ -401,7 +476,11 @@ func cmdPlayFile(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	if _, err := engine.Activate(h, player.ActivationRequest{}); err != nil {
+	actReq := player.ActivationRequest{}
+	if *start > 0 {
+		actReq.Position = time.Duration(*start * float64(time.Second))
+	}
+	if _, err := engine.Activate(h, actReq); err != nil {
 		return errors.New(playerErrorText(err))
 	}
 
@@ -459,20 +538,32 @@ func cmdPlayFile(ctx context.Context, args []string) error {
 		case "pause":
 			infoMu.Lock()
 			engine.Pause()
+			st := engine.State()
+			emitNativeState(sink, "local", st.Playing, false, st.Position, st.Duration, st.Ended, st.Starved)
 			infoMu.Unlock()
 		case "resume":
 			infoMu.Lock()
 			if _, err := engine.Resume(); err != nil {
-				sink.write("error", map[string]any{"serial": "local", "message": playerErrorText(err)})
+				if !strings.Contains(strings.ToLower(err.Error()), "nothing loaded") {
+					sink.write("warn", map[string]any{"serial": "local", "message": playerErrorText(err)})
+				}
+			} else {
+				st := engine.State()
+				emitNativeState(sink, "local", st.Playing, false, st.Position, st.Duration, st.Ended, st.Starved)
 			}
 			infoMu.Unlock()
 		case "seek":
 			if cmd.Seconds < 0 {
-				return true
+				cmd.Seconds = 0
 			}
 			infoMu.Lock()
 			if _, err := engine.Seek(time.Duration(cmd.Seconds * float64(time.Second))); err != nil {
-				sink.write("error", map[string]any{"serial": "local", "message": playerErrorText(err)})
+				if !strings.Contains(strings.ToLower(err.Error()), "nothing loaded") && !errors.Is(err, context.Canceled) {
+					sink.write("warn", map[string]any{"serial": "local", "message": playerErrorText(err)})
+				}
+			} else {
+				st := engine.State()
+				emitNativeState(sink, "local", st.Playing, false, st.Position, st.Duration, st.Ended, st.Starved)
 			}
 			infoMu.Unlock()
 		case "volume":
@@ -480,13 +571,13 @@ func cmdPlayFile(ctx context.Context, args []string) error {
 				return true
 			}
 			if *bitPerfect {
-				sink.write("error", map[string]any{"serial": "local", "message": "Bit-perfect output keeps digital volume at 100%; use the device volume"})
+				sink.write("warn", map[string]any{"serial": "local", "message": "Bit-perfect output keeps digital volume at 100%; use the device volume"})
 				return true
 			}
 			engine.SetVolume(clampedVolume(*cmd.Volume))
 		case "dsp":
 			if err := applyVelluneDSP(engine, cmd.DSP); err != nil {
-				sink.write("error", map[string]any{"serial": "local", "message": "Sound processing settings could not be applied"})
+				sink.write("warn", map[string]any{"serial": "local", "message": "Sound processing settings could not be applied"})
 			}
 		case "stop":
 			infoMu.Lock()
