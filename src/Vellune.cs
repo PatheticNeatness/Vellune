@@ -9,6 +9,7 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Net.Http;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System.Runtime.InteropServices;
@@ -16,8 +17,10 @@ using System.Diagnostics;
 
 class Track {
  public string id,title,artist,album,path,lyrics,image,song;
+ public string codec,actualQuality,artistId,albumId;
  public double seconds;
- public long stamp;
+ public long stamp,bytes;
+ public int sampleRate,bitDepth,bitRate,trackNumber,discNumber;
  public bool cover,nativeLocal;
 }
 partial class Vellune:Form {
@@ -28,6 +31,12 @@ partial class Vellune:Form {
  static Mutex appMutex;
  static bool appMutexOwned,appMutexReady;
  static string activeLogPath;
+ static readonly HttpClient sharedHttp=CreateHttpClient();
+ static HttpClient CreateHttpClient(){
+  var c=new HttpClient{Timeout=TimeSpan.FromSeconds(18)};
+  try{c.DefaultRequestHeaders.UserAgent.ParseAdd("Vellune/0.7.0 (https://github.com/PatheticNeatness/Vellune)");}catch{}
+  return c;
+ }
  [STAThread] static void Main(){
   try{
    try{
@@ -89,17 +98,46 @@ partial class Vellune:Form {
    return true;
   }catch{return false;}
  }
+ static string Sha256Hex(string input){
+  using(var sha=SHA256.Create()){
+   byte[] hash=sha.ComputeHash(Encoding.UTF8.GetBytes(input??""));
+   return BitConverter.ToString(hash).Replace("-","").ToLowerInvariant();
+  }
+ }
+ static string SafeCacheFileName(string key){
+  string clean=key??"";
+  var sb=new StringBuilder(clean.Length);
+  for(int i=0;i<clean.Length;i++){
+   char ch=clean[i];
+   if((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||(ch>='0'&&ch<='9')||ch=='.'||ch=='_'||ch=='-')sb.Append(ch);
+   else sb.Append('_');
+  }
+  string s=sb.ToString();
+  if(s.Length==0||s.Length>88||s!=clean){
+   string prefix=s.Length>48?s.Substring(0,48):s;
+   return prefix+"_"+Sha256Hex(clean).Substring(0,16)+".json";
+  }
+  return s+".json";
+ }
  WebView2 home=new WebView2(),apple;
  Panel cloud=new Panel();
  string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SonoraWindows");
  JavaScriptSerializer json=new JavaScriptSerializer(){MaxJsonLength=int.MaxValue};
  Dictionary<string,Track> tracks=new Dictionary<string,Track>();
+ readonly object cacheIoLock=new object();
  bool busy,testing=Environment.GetEnvironmentVariable("VELLUNE_SELFTEST")=="1";
  CoreWebView2Environment env;
  bool webProfileFallback;
  string startupStage="starting";
  bool loggedProfileOverride;
+ bool isFullScreen;
+ FormBorderStyle prevBorderStyle=FormBorderStyle.Sizable;
+ FormWindowState prevWindowState=FormWindowState.Normal;
+ Rectangle prevBounds;
  const string url="https://desktop.sonora.invalid/";
+ string CacheDir {get{return Path.Combine(root,"cache");}}
+ string ArtCacheDir {get{return Path.Combine(root,"artcache");}}
+ string LyricsCacheDir {get{return Path.Combine(root,"cache","lyrics");}}
  Vellune(){
   if(testing){
    root=Path.Combine(Application.StartupPath,Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"?"empty":"test");
@@ -119,12 +157,12 @@ partial class Vellune:Form {
   Directory.CreateDirectory(root);
   activeLogPath=Path.Combine(root,"crash.log");
   Text="Vellune"; Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-  BackColor=Color.FromArgb(19,18,24); MinimumSize=new Size(880,620); Size=new Size(1240,810);
+  BackColor=Color.FromArgb(15,14,19); MinimumSize=new Size(880,620); Size=new Size(1280,840);
   using(var g=CreateGraphics()){
    float scale=g.DpiX/96f;
    var area=Screen.PrimaryScreen.WorkingArea;
    MinimumSize=new Size(Math.Min(area.Width,(int)(880*scale)),Math.Min(area.Height,(int)(620*scale)));
-   Size=new Size(Math.Min(area.Width,(int)(1240*scale)),Math.Min(area.Height,(int)(810*scale)));
+   Size=new Size(Math.Min(area.Width,(int)(1280*scale)),Math.Min(area.Height,(int)(840*scale)));
   }
   StartPosition=FormStartPosition.CenterScreen;
   home.Dock=cloud.Dock=DockStyle.Fill; home.DefaultBackgroundColor=BackColor;
@@ -159,6 +197,25 @@ partial class Vellune:Form {
     Close();
    }
   };
+ }
+ void ToggleFullScreenWindow(bool? forceState=null){
+  bool want=forceState.HasValue?forceState.Value:!isFullScreen;
+  if(want==isFullScreen)return;
+  if(want){
+   prevBorderStyle=FormBorderStyle;
+   prevWindowState=WindowState;
+   prevBounds=Bounds;
+   FormBorderStyle=FormBorderStyle.None;
+   WindowState=FormWindowState.Normal;
+   Bounds=Screen.FromHandle(Handle).Bounds;
+   isFullScreen=true;
+  }else{
+   FormBorderStyle=prevBorderStyle;
+   WindowState=prevWindowState;
+   if(prevWindowState==FormWindowState.Normal&&prevBounds.Width>0&&prevBounds.Height>0)Bounds=prevBounds;
+   isFullScreen=false;
+  }
+  Send(new{kind="fullscreen",active=isFullScreen});
  }
  WebView2 NewHome(){
   var v=new WebView2{Dock=DockStyle.Fill,DefaultBackgroundColor=BackColor};
@@ -231,21 +288,101 @@ partial class Vellune:Form {
   if(!testing)return;
   try{File.AppendAllText(Path.Combine(root,"log.txt"),text+"\n");}catch{}
  }
+ static string DetectImageMime(byte[] bytes){
+  if(bytes!=null&&bytes.Length>=12){
+   if(bytes[0]==0x89&&bytes[1]==0x50&&bytes[2]==0x4E&&bytes[3]==0x47)return "image/png";
+   if(bytes[0]==0x52&&bytes[1]==0x49&&bytes[2]==0x46&&bytes[3]==0x46&&bytes[8]==0x57&&bytes[9]==0x45&&bytes[10]==0x42&&bytes[11]==0x50)return "image/webp";
+   if(bytes[0]==0x47&&bytes[1]==0x49&&bytes[2]==0x46)return "image/gif";
+  }
+  return "image/jpeg";
+ }
+ static string ParseQueryParam(string query,string key){
+  if(String.IsNullOrEmpty(query))return "";
+  string q=query.StartsWith("?")?query.Substring(1):query;
+  foreach(string pair in q.Split('&')){
+   int eq=pair.IndexOf('=');
+   if(eq<=0)continue;
+   if(String.Equals(Uri.UnescapeDataString(pair.Substring(0,eq)),key,StringComparison.OrdinalIgnoreCase)){
+    return Uri.UnescapeDataString(pair.Substring(eq+1).Replace("+"," "));
+   }
+  }
+  return "";
+ }
+ void ServeCachedImage(CoreWebView2WebResourceRequestedEventArgs e,Uri reqUri){
+  string target=ParseQueryParam(reqUri.Query,"u");
+  string safe=SafeImageUrl(target);
+  if(String.IsNullOrEmpty(safe)){
+   e.Response=env.CreateWebResourceResponse(null,400,"Bad Request","");
+   return;
+  }
+  string hash=Sha256Hex(safe);
+  string cacheFile=Path.Combine(ArtCacheDir,hash+".img");
+  try{
+   if(File.Exists(cacheFile)){
+    byte[] cached=File.ReadAllBytes(cacheFile);
+    if(cached.Length>0){
+     string mime=DetectImageMime(cached);
+     e.Response=env.CreateWebResourceResponse(new MemoryStream(cached),200,"OK","Content-Type: "+mime+"\r\nCache-Control: public, max-age=604800");
+     return;
+    }
+   }
+  }catch{}
+  var deferral=e.GetDeferral();
+  Task.Run(async ()=>{
+   byte[] data=null;
+   string mime="image/jpeg";
+   try{
+    using(var resp=await sharedHttp.GetAsync(safe)){
+     if(resp.IsSuccessStatusCode){
+      byte[] raw=await resp.Content.ReadAsByteArrayAsync();
+      if(raw!=null&&raw.Length>0&&raw.Length<12*1024*1024){
+       data=raw;
+       mime=DetectImageMime(data);
+       try{
+        Directory.CreateDirectory(ArtCacheDir);
+        string tmp=cacheFile+"."+Guid.NewGuid().ToString("N")+".tmp";
+        File.WriteAllBytes(tmp,data);
+        if(File.Exists(cacheFile))File.Replace(tmp,cacheFile,null);
+        else File.Move(tmp,cacheFile);
+       }catch{}
+      }
+     }
+    }
+   }catch{}
+   Action finish=()=>{
+    try{
+     if(data!=null&&data.Length>0&&env!=null){
+      e.Response=env.CreateWebResourceResponse(new MemoryStream(data),200,"OK","Content-Type: "+mime+"\r\nCache-Control: public, max-age=604800");
+     }else if(env!=null){
+      e.Response=env.CreateWebResourceResponse(null,404,"Missing","");
+     }
+    }catch{}
+    finally{try{deferral.Complete();}catch{}}
+   };
+   try{
+    if(!IsDisposed&&IsHandleCreated)BeginInvoke(finish);
+    else deferral.Complete();
+   }catch{try{deferral.Complete();}catch{}}
+  });
+ }
  void Serve(object sender,CoreWebView2WebResourceRequestedEventArgs e){
   try{
-   string p=new Uri(e.Request.Uri).AbsolutePath.Trim('/');
+   var reqUri=new Uri(e.Request.Uri);
+   string p=reqUri.AbsolutePath.Trim('/');
    if(p=="icon.png"){e.Response=env.CreateWebResourceResponse(typeof(Vellune).Assembly.GetManifestResourceStream("icon.png"),200,"OK","Content-Type: image/png");return;}
-   if(p=="music.js"){
-    e.Response=env.CreateWebResourceResponse(typeof(Vellune).Assembly.GetManifestResourceStream("music.js"),200,"OK","Content-Type: application/javascript; charset=utf-8");return;
-   }
+   if(p=="styles.css"){e.Response=env.CreateWebResourceResponse(typeof(Vellune).Assembly.GetManifestResourceStream("styles.css"),200,"OK","Content-Type: text/css; charset=utf-8");return;}
+   if(p=="music.js"){e.Response=env.CreateWebResourceResponse(typeof(Vellune).Assembly.GetManifestResourceStream("music.js"),200,"OK","Content-Type: application/javascript; charset=utf-8");return;}
+   if(p=="player.js"){e.Response=env.CreateWebResourceResponse(typeof(Vellune).Assembly.GetManifestResourceStream("player.js"),200,"OK","Content-Type: application/javascript; charset=utf-8");return;}
    if(p==""){
     var page=typeof(Vellune).Assembly.GetManifestResourceStream("index.html");
     e.Response=env.CreateWebResourceResponse(page,200,"OK","Content-Type: text/html; charset=utf-8");return;
    }
+   if(p=="img"){ServeCachedImage(e,reqUri);return;}
    var parts=p.Split('/');
+   if(parts.Length<2){e.Response=env.CreateWebResourceResponse(null,404,"Missing","");return;}
    Track t=tracks[parts[1]];
    if(parts[0]=="art"){
-    e.Response=env.CreateWebResourceResponse(new MemoryStream(File.ReadAllBytes(Path.Combine(root,t.id+".jpg"))),200,"OK","Content-Type: image/jpeg");return;
+    e.Response=env.CreateWebResourceResponse(new MemoryStream(File.ReadAllBytes(Path.Combine(root,t.id+".jpg"))),200,"OK","Content-Type: image/jpeg\r\nCache-Control: public, max-age=86400");return;
    }
    var f=File.Open(t.path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
    string ext=Path.GetExtension(t.path).ToLower().Substring(1);
@@ -269,20 +406,109 @@ partial class Vellune:Form {
   try{if(home.CoreWebView2!=null)home.CoreWebView2.PostWebMessageAsJson(json.Serialize(data));}catch{}
  }
  void Save(string name,string data){
-  string dest=Path.Combine(root,name+".json");File.WriteAllText(dest+".tmp",data);
-  if(File.Exists(dest))File.Replace(dest+".tmp",dest,null);else File.Move(dest+".tmp",dest);
+  lock(cacheIoLock){
+   string dest=Path.Combine(root,name+".json");
+   string tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
+   File.WriteAllText(tmp,data,Encoding.UTF8);
+   if(File.Exists(dest))File.Replace(tmp,dest,null);else File.Move(tmp,dest);
+  }
  }
  string LoadData(string name,string fallback){
-  try{return File.ReadAllText(Path.Combine(root,name+".json"));}catch{return fallback;}
+  try{return File.ReadAllText(Path.Combine(root,name+".json"),Encoding.UTF8);}catch{return fallback;}
+ }
+ string ReadCacheEntry(string key){
+  try{
+   string path=Path.Combine(CacheDir,SafeCacheFileName(key));
+   if(!File.Exists(path))return "";
+   return File.ReadAllText(path,Encoding.UTF8);
+  }catch{return "";}
+ }
+ void WriteCacheEntry(string key,string data){
+  lock(cacheIoLock){
+   try{
+    Directory.CreateDirectory(CacheDir);
+    string dest=Path.Combine(CacheDir,SafeCacheFileName(key));
+    string tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
+    File.WriteAllText(tmp,data??"",Encoding.UTF8);
+    if(File.Exists(dest))File.Replace(tmp,dest,null);else File.Move(tmp,dest);
+   }catch{}
+  }
+ }
+ static long DirBytes(string dir,out int count){
+  count=0;
+  long total=0;
+  try{
+   if(!Directory.Exists(dir))return 0;
+   foreach(string f in Directory.GetFiles(dir,"*",SearchOption.AllDirectories)){
+    try{total+=new FileInfo(f).Length;count++;}catch{}
+   }
+  }catch{}
+  return total;
+ }
+ object ComputeCacheStats(){
+  int cacheFiles,artFiles,dlCount=0;
+  long cacheBytes=DirBytes(CacheDir,out cacheFiles);
+  try{string lib=Path.Combine(root,"apple-library.json");if(File.Exists(lib)){cacheBytes+=new FileInfo(lib).Length;cacheFiles++;}}catch{}
+  long artBytes=DirBytes(ArtCacheDir,out artFiles);
+  long dlBytes=0;
+  foreach(var t in tracks.Values){
+   if(t.nativeLocal){
+    dlCount++;
+    try{if(t.bytes>0)dlBytes+=t.bytes;else if(File.Exists(t.path))dlBytes+=new FileInfo(t.path).Length;}catch{}
+   }
+  }
+  return new{
+   cacheFiles=cacheFiles,
+   cacheBytes=cacheBytes,
+   artFiles=artFiles,
+   artBytes=artBytes,
+   downloadCount=dlCount,
+   downloadBytes=dlBytes,
+   downloadDir=DownloadDir,
+   defaultDownloadDir=DefaultDownloadDir,
+   dataDir=root
+  };
+ }
+ void ClearAllCaches(){
+  lock(cacheIoLock){
+   try{if(Directory.Exists(CacheDir))Directory.Delete(CacheDir,true);}catch{}
+   try{if(Directory.Exists(ArtCacheDir))Directory.Delete(ArtCacheDir,true);}catch{}
+   try{string lib=Path.Combine(root,"apple-library.json");if(File.Exists(lib))File.Delete(lib);}catch{}
+  }
  }
  async void MessageFromPage(string msg){
   try{
    if(msg=="ready"){
     TestLog("page ready");
     var raw=await Task.Run(()=>LoadData("library","[]"));
-    var rows=await Task.Run(()=>new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.Deserialize<Track[]>(raw));
-    foreach(var t in rows)tracks[t.id]=t;
-    Send(new {kind="init",state=LoadData("state","{}"),rows,configured=HasAppleWebSession(),appleCache=LoadData("apple-library",""),webFallback=webProfileFallback});
+    var rows=await Task.Run(()=>new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.Deserialize<Track[]>(raw))??new Track[0];
+    bool pruned=false;
+    var validRows=new List<Track>();
+    foreach(var t in rows){
+     if(t==null||String.IsNullOrEmpty(t.id))continue;
+     if(t.nativeLocal&&!String.IsNullOrEmpty(t.path)&&!File.Exists(t.path)){pruned=true;continue;}
+     tracks[t.id]=t;
+     validRows.Add(t);
+    }
+    if(pruned){
+     var snap=validRows.ToArray();
+     await Task.Run(()=>Save("library",new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.Serialize(snap)));
+    }
+    var webSess=LoadAppleWebSession();
+    string appleCacheRaw=await Task.Run(()=>LoadData("apple-library",""));
+    Send(new {
+     kind="init",
+     state=LoadData("state","{}"),
+     rows=validRows.ToArray(),
+     configured=webSess!=null,
+     sessionSavedAt=webSess!=null?webSess.SavedAt:0,
+     appleCache=appleCacheRaw,
+     webFallback=webProfileFallback,
+     version="0.7.0",
+     downloadDir=DownloadDir,
+     defaultDownloadDir=DefaultDownloadDir,
+     dataDir=root
+    });
     RefreshNativeStatusLater();
     ResumeAppleWebSessionLater();
     if(testing&&Environment.GetEnvironmentVariable("VELLUNE_EMPTY")=="1"){
@@ -293,7 +519,55 @@ partial class Vellune:Form {
     if(testing)await Scan(new[]{Path.Combine(root,"sample.wav")});
    }
    else if(msg.StartsWith("save:"))Save("state",msg.Substring(5));
-   else if(msg.StartsWith("cacheAM:"))Save("apple-library",msg.Substring(8));
+   else if(msg.StartsWith("cacheAM:")){string payload=msg.Substring(8);await Task.Run(()=>Save("apple-library",payload));}
+   else if(msg.StartsWith("cacheGet:")){
+    string rest=msg.Substring(9);
+    int sep=rest.IndexOf(':');
+    if(sep>0){
+     string reqId=rest.Substring(0,sep),key=rest.Substring(sep+1);
+     string data=await Task.Run(()=>ReadCacheEntry(key));
+     Send(new{kind="cacheData",id=reqId,key=key,data=data});
+    }
+   }
+   else if(msg.StartsWith("cacheSet:")){
+    string rest=msg.Substring(9);
+    int sep=rest.IndexOf(':');
+    if(sep>0){
+     string key=rest.Substring(0,sep),data=rest.Substring(sep+1);
+     await Task.Run(()=>WriteCacheEntry(key,data));
+    }
+   }
+   else if(msg=="cacheClear"){
+    await Task.Run(()=>ClearAllCaches());
+    var stats=await Task.Run(()=>ComputeCacheStats());
+    Send(new{kind="cacheCleared",stats=stats});
+   }
+   else if(msg=="cacheStats"){
+    var stats=await Task.Run(()=>ComputeCacheStats());
+    Send(new{kind="cacheStats",stats=stats});
+   }
+   else if(msg=="openDownloads"){
+    Directory.CreateDirectory(DownloadDir);
+    Process.Start("explorer.exe","\""+DownloadDir+"\"");
+   }
+   else if(msg=="openDataDir"){
+    Directory.CreateDirectory(root);
+    Process.Start("explorer.exe","\""+root+"\"");
+   }
+   else if(msg=="pickDownloadDir"){
+    using(var d=new FolderBrowserDialog(){Description="Choose where Vellune downloads Apple Music tracks",SelectedPath=DownloadDir,ShowNewFolderButton=true}){
+     if(d.ShowDialog(this)==DialogResult.OK&&!String.IsNullOrWhiteSpace(d.SelectedPath)){
+      SetCustomDownloadDir(d.SelectedPath);
+      Send(new{kind="downloadDir",dir=DownloadDir,defaultDir=DefaultDownloadDir,isDefault=String.Equals(DownloadDir,DefaultDownloadDir,StringComparison.OrdinalIgnoreCase)});
+     }
+    }
+   }
+   else if(msg=="resetDownloadDir"){
+    SetCustomDownloadDir("");
+    Send(new{kind="downloadDir",dir=DownloadDir,defaultDir=DefaultDownloadDir,isDefault=true});
+   }
+   else if(msg=="toggleFullscreen"){ToggleFullScreenWindow(null);}
+   else if(msg=="exitFullscreen"){ToggleFullScreenWindow(false);}
    else if(msg.StartsWith("am:"))await AppleRequest(msg.Substring(3));
    else if(msg=="folder"&&!busy){
     using(var d=new FolderBrowserDialog(){Description="Choose a music folder to import, including subfolders",ShowNewFolderButton=false}){
@@ -306,11 +580,29 @@ partial class Vellune:Form {
    }else if(msg.StartsWith("remove:")&&!busy){
     string id=msg.Substring(7);tracks.Remove(id);Save("library",json.Serialize(tracks.Values));
     Send(new {kind="remove",id});
+   }else if(msg.StartsWith("deleteDownload:")&&!busy){
+    string id=msg.Substring(15);
+    Track t;
+    if(tracks.TryGetValue(id,out t)&&t.nativeLocal){
+     tracks.Remove(id);
+     Save("library",json.Serialize(tracks.Values));
+     try{if(!String.IsNullOrEmpty(t.path)&&File.Exists(t.path))File.Delete(t.path);}catch{}
+     Send(new {kind="remove",id=id,deletedFile=true});
+    }
    }else if(msg.StartsWith("show:")){
-    Process.Start("explorer.exe","/select,\""+tracks[msg.Substring(5)].path+"\"");
+    Track t;
+    if(tracks.TryGetValue(msg.Substring(5),out t)&&!String.IsNullOrEmpty(t.path)&&File.Exists(t.path)){
+     Process.Start("explorer.exe","/select,\""+t.path+"\"");
+    }
    }else if(msg.StartsWith("test:")&&testing){
     File.AppendAllText(Path.Combine(root,"log.txt"),msg+"\n");
     if(msg=="test:start")await home.CoreWebView2.CallDevToolsProtocolMethodAsync("Runtime.evaluate","{\"expression\":\"selfTest()\",\"userGesture\":true}");
+    if(msg.StartsWith("test:shot:")){
+     string shotName=msg.Substring(10).Trim();
+     if(shotName.Length>0&&!shotName.Contains("..")&&!shotName.Contains("\\")&&!shotName.Contains("/")){
+      using(var f=File.Create(Path.Combine(root,shotName+".png")))await home.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,f);
+     }
+    }
     if(msg=="test:done"){
      using(var f=File.Create(Path.Combine(root,"screen.png")))await home.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,f);
      Close();
@@ -330,16 +622,21 @@ partial class Vellune:Form {
  }
  Track ReadTrack(string path,Track old){
   var info=new FileInfo(path);
-  Track t=new Track(){path=path,id=old==null?Guid.NewGuid().ToString("N"):old.id,title=Path.GetFileNameWithoutExtension(path),artist="Unknown artist",album="Unknown album",stamp=info.LastWriteTimeUtc.Ticks};
+  Track t=new Track(){path=path,id=old==null?Guid.NewGuid().ToString("N"):old.id,title=Path.GetFileNameWithoutExtension(path),artist="Unknown artist",album="Unknown album",stamp=info.LastWriteTimeUtc.Ticks,bytes=info.Length};
+  if(old!=null){
+   t.nativeLocal=old.nativeLocal;t.song=old.song;t.codec=old.codec;t.actualQuality=old.actualQuality;
+   t.sampleRate=old.sampleRate;t.bitDepth=old.bitDepth;t.bitRate=old.bitRate;t.image=old.image;
+  }
   try{
    using(var file=TagLib.File.Create(path)){
     var tag=file.Tag;
     t.title=tag.Title??t.title;t.artist=tag.FirstPerformer??t.artist;t.album=tag.Album??t.album;
     t.seconds=file.Properties.Duration.TotalSeconds;t.lyrics=tag.Lyrics;
+    t.trackNumber=(int)tag.Track;t.discNumber=(int)tag.Disc;
     if(tag.Pictures.Length>0){
      using(var m=new MemoryStream(tag.Pictures[0].Data.Data))
      using(var im=Image.FromStream(m))
-     using(var thumb=new Bitmap(im,320,320)){
+     using(var thumb=new Bitmap(im,400,400)){
       thumb.Save(Path.Combine(root,t.id+".jpg"),System.Drawing.Imaging.ImageFormat.Jpeg);t.cover=true;
      }
     }

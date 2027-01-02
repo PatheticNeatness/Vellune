@@ -37,9 +37,51 @@ partial class Vellune {
  bool nativeActive, nativeBitPerfect;
  bool nativeSignedIn, nativeClosing;
  string nativeName="", nativeRegion="";
+ string customDownloadDirCached;
+ bool customDownloadDirLoaded;
  string NativeStateDir {get{return Path.Combine(root,"native");}}
  string NativeHomeDir {get{return Path.Combine(root,"nativeHome");}}
- string DownloadDir {get{return Path.Combine(root,"downloads");}}
+ string CustomDownloadDirConfigPath {get{return Path.Combine(root,"download-dir.txt");}}
+ string DefaultDownloadDir {
+  get{
+   if(testing)return Path.Combine(root,"downloads");
+   try{
+    string music=Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
+    if(!String.IsNullOrEmpty(music)){
+     string target=Path.Combine(music,"Vellune");
+     if(CanWriteDirectory(target))return target;
+    }
+   }catch{}
+   return Path.Combine(root,"downloads");
+  }
+ }
+ string DownloadDir {
+  get{
+   if(!customDownloadDirLoaded){
+    customDownloadDirLoaded=true;
+    try{
+     if(File.Exists(CustomDownloadDirConfigPath)){
+      string saved=File.ReadAllText(CustomDownloadDirConfigPath,Encoding.UTF8).Trim();
+      if(!String.IsNullOrEmpty(saved)&&CanWriteDirectory(saved))customDownloadDirCached=saved;
+     }
+    }catch{}
+   }
+   if(!String.IsNullOrEmpty(customDownloadDirCached))return customDownloadDirCached;
+   return DefaultDownloadDir;
+  }
+ }
+ void SetCustomDownloadDir(string path){
+  customDownloadDirLoaded=true;
+  if(String.IsNullOrWhiteSpace(path)){
+   customDownloadDirCached="";
+   try{if(File.Exists(CustomDownloadDirConfigPath))File.Delete(CustomDownloadDirConfigPath);}catch{}
+   return;
+  }
+  string trimmed=path.Trim();
+  Directory.CreateDirectory(trimmed);
+  customDownloadDirCached=trimmed;
+  File.WriteAllText(CustomDownloadDirConfigPath,trimmed,Encoding.UTF8);
+ }
  bool NativeAvailable {get{return File.Exists(HelperPath);}}
  string HelperPath {get{return Path.Combine(Application.StartupPath,"VelluneHelper.exe");}}
 
@@ -71,6 +113,42 @@ partial class Vellune {
   string s=CleanMeta(value,800);
   Uri uri;
   return Uri.TryCreate(s,UriKind.Absolute,out uri)&&uri.Scheme=="https"&&(uri.Host=="mzstatic.com"||uri.Host.EndsWith(".mzstatic.com"))?s:"";
+ }
+ static readonly HashSet<string> ReservedWinNames=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
+  "CON","PRN","AUX","NUL","COM1","COM2","COM3","COM4","COM5","COM6","COM7","COM8","COM9",
+  "LPT1","LPT2","LPT3","LPT4","LPT5","LPT6","LPT7","LPT8","LPT9"
+ };
+ static string SanitizePathSegment(string raw,int maxLen,string fallback){
+  string s=(raw??"").Trim();
+  var sb=new StringBuilder(s.Length);
+  char[] invalid=Path.GetInvalidFileNameChars();
+  for(int i=0;i<s.Length;i++){
+   char c=s[i];
+   if(c<32||Array.IndexOf(invalid,c)>=0||c=='/'||c=='\\'||c==':')sb.Append(' ');
+   else sb.Append(c);
+  }
+  string clean=Regex.Replace(sb.ToString(),@"\s+"," ").Trim().TrimEnd('.',' ');
+  if(clean.Length>maxLen)clean=clean.Substring(0,maxLen).Trim().TrimEnd('.',' ');
+  if(clean.Length==0||ReservedWinNames.Contains(clean))clean=fallback;
+  return clean;
+ }
+ string BuildDownloadTargetPath(string song,Dictionary<string,object> meta,out string targetDir){
+  string artist=SanitizePathSegment(meta!=null&&meta.ContainsKey("artist")?Convert.ToString(meta["artist"],CultureInfo.InvariantCulture):"",48,"Unknown Artist");
+  string album=SanitizePathSegment(meta!=null&&meta.ContainsKey("album")?Convert.ToString(meta["album"],CultureInfo.InvariantCulture):"",54,"Singles");
+  string title=SanitizePathSegment(meta!=null&&meta.ContainsKey("title")?Convert.ToString(meta["title"],CultureInfo.InvariantCulture):"",68,song);
+  targetDir=Path.Combine(DownloadDir,artist,album);
+  Directory.CreateDirectory(targetDir);
+  string candidate=Path.Combine(targetDir,title+".m4a");
+  // Avoid colliding with a different song ID that happens to share the same Artist/Album/Title
+  string myId="dl_"+song;
+  bool collision=false;
+  foreach(var kv in tracks){
+   if(kv.Key!=myId&&kv.Value!=null&&!String.IsNullOrEmpty(kv.Value.path)&&String.Equals(kv.Value.path,candidate,StringComparison.OrdinalIgnoreCase)){
+    collision=true;break;
+   }
+  }
+  if(collision)candidate=Path.Combine(targetDir,title+" ("+song+").m4a");
+  return candidate;
  }
  static string SafeError(string stderr,int exit){
   var lines=new List<string>();
@@ -333,8 +411,12 @@ partial class Vellune {
   await Task.CompletedTask;
  }
  void NativePlayFile(Dictionary<string,object> m){
-  string serial=Str(m,"serial"),id=Str(m,"id");
-  Track t;lock(nativeStateLock)tracks.TryGetValue(id,out t);
+  string serial=Str(m,"serial"),id=Str(m,"id"),song=Str(m,"song");
+  Track t=null;
+  lock(nativeStateLock){
+   if(!String.IsNullOrEmpty(id))tracks.TryGetValue(id,out t);
+   if((t==null||!t.nativeLocal)&&!String.IsNullOrEmpty(song))tracks.TryGetValue("dl_"+song,out t);
+  }
   if(t==null||!t.nativeLocal||!File.Exists(t.path)){Send(new{kind="appleError",text="The downloaded audio file is missing."});return;}
   if(!NativeAvailable){Send(new{kind="appleError",text="VelluneHelper.exe is missing. Rebuild or restore the native helper."});return;}
   string device=CleanMeta(m.ContainsKey("device")?m["device"]:"",260);
@@ -345,7 +427,6 @@ partial class Vellune {
   if(bitPerfect)args+=" --bitperfect";
   StartNativePlayerProcess(args,"file","",dsp.Length>0?new Dictionary<string,string>{{"VELLUNE_DSP",dsp}}:null);
   lock(nativeStateLock){nativeBitPerfect=bitPerfect;nativeActive=true;nativePlayerSerial=serial;}
-  Send(new{kind="note",text="Loading "+t.title+(bitPerfect?" · bit-perfect":"")+"…"});
  }
  bool NativeTransport(Dictionary<string,object> m){
   string cmd=Str(m,"cmd");
@@ -381,14 +462,15 @@ partial class Vellune {
   if(!Regex.IsMatch(song??"",@"^[0-9]+$")||(quality!="lossless"&&quality!="hires")){Send(new{kind="download",id=song,title=title,quality=quality,state="error",text="Invalid download request."});return;}
   lock(nativeDownloadLock){if(nativeDownloading.Contains(song)){Send(new{kind="note",text="That song is already downloading."});return;}nativeDownloading.Add(song);}
   Directory.CreateDirectory(DownloadDir);
-  string part=Path.Combine(DownloadDir,song+"."+Guid.NewGuid().ToString("N")+".part.m4a");
-  string fixedPath=Path.Combine(DownloadDir,song+".m4a");
+  string targetDir;
+  string fixedPath=BuildDownloadTargetPath(song,meta,out targetDir);
+  string part=Path.Combine(targetDir,song+"."+Guid.NewGuid().ToString("N")+".part.m4a");
   string finalPath=fixedPath;
   bool success=false;
   await nativeDownloadGate.WaitAsync();
   try{
    if(nativeClosing)throw new Exception("Vellune is closing.");
-   if(!Directory.Exists(DownloadDir))Directory.CreateDirectory(DownloadDir);
+   if(!Directory.Exists(targetDir))Directory.CreateDirectory(targetDir);
    Send(new{kind="download",id=song,title=title,quality=quality,state="downloading",progress=0});
    var psi=NativeStartInfo("download --state "+Q(NativeStateDir)+" --quality "+quality+" --out "+Q(part)+" --overwrite "+song,false);
    string errorsText="";
@@ -412,8 +494,8 @@ partial class Vellune {
     string output=await stdout;lock(errors)errorsText=errors.ToString();
     if(!exited)throw new Exception("The Apple Music download timed out.");
     if(p.ExitCode!=0)throw new Exception(SafeError(errorsText,p.ExitCode));
-    Dictionary<string,object> root;try{root=new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.DeserializeObject(output) as Dictionary<string,object>;}catch{root=null;}
-    var selection=root==null?null:Obj(root.ContainsKey("Selection")?root["Selection"]:null);
+    Dictionary<string,object> rootObj;try{rootObj=new JavaScriptSerializer(){MaxJsonLength=int.MaxValue}.DeserializeObject(output) as Dictionary<string,object>;}catch{rootObj=null;}
+    var selection=rootObj==null?null:Obj(rootObj.ContainsKey("Selection")?rootObj["Selection"]:null);
     if(selection==null)throw new Exception("The Apple Music helper returned no audio format information.");
     string codec=Str(selection,"Codec"),actual=Str(selection,"ActualQuality");
     if(!(codec.Equals("alac",StringComparison.OrdinalIgnoreCase)||actual.Equals("lossless",StringComparison.OrdinalIgnoreCase)||actual.Equals("hires",StringComparison.OrdinalIgnoreCase)))throw new Exception("Apple delivered "+(codec.Length>0?codec:actual.Length>0?actual:"an unknown format")+", not ALAC. Nothing was downloaded.");
@@ -422,16 +504,16 @@ partial class Vellune {
      if(File.Exists(fixedPath))File.Replace(part,fixedPath,null);
      else File.Move(part,fixedPath);
     }catch{
-     finalPath=Path.Combine(DownloadDir,song+"-"+DateTime.UtcNow.ToString("yyyyMMddHHmmssfff",CultureInfo.InvariantCulture)+".m4a");
+     finalPath=Path.Combine(targetDir,SanitizePathSegment(title,50,song)+"-"+DateTime.UtcNow.ToString("yyyyMMddHHmmssfff",CultureInfo.InvariantCulture)+".m4a");
      File.Move(part,finalPath);
     }
     success=true;
     int sampleRate=(int)Num(selection,"SampleRate"),bitDepth=(int)Num(selection,"BitDepth"),bitRate=(int)Num(selection,"BitRate");
     if(bitRate>10000)bitRate/=1000;
-    long bytes=root.ContainsKey("Bytes")?(long)Num(root,"Bytes"):new FileInfo(finalPath).Length;
+    long bytes=rootObj.ContainsKey("Bytes")?(long)Num(rootObj,"Bytes"):new FileInfo(finalPath).Length;
     if(codec.Length==0)codec="ALAC";
     Send(new{kind="download",id=song,title=title,quality=quality,state="done",progress=1.0,codec=codec.ToUpperInvariant(),actualQuality=actual,sampleRate=sampleRate,bitDepth=bitDepth,bitRate=bitRate,bytes=bytes});
-    FinishNativeDownload(song,title,finalPath,quality,meta,codec,actual,sampleRate,bitDepth,bitRate,bytes);
+    FinishNativeDownload(song,title,finalPath,quality,meta,codec.ToUpperInvariant(),actual,sampleRate,bitDepth,bitRate,bytes);
    }
   }catch(Exception ex){
    Send(new{kind="download",id=song,title=title,quality=quality,state="error",text=ex.Message});
@@ -452,6 +534,9 @@ partial class Vellune {
   t.album=CleanMeta(meta!=null&&meta.ContainsKey("album")?meta["album"]:"Unknown album",500);if(t.album.Length==0)t.album="Unknown album";
   string image=SafeImageUrl(meta!=null&&meta.ContainsKey("image")?meta["image"]:null);if(image.Length>0)t.image=image;
   double seconds=meta==null?0:Num(meta,"seconds");if(seconds>0)t.seconds=seconds;
+  t.artistId=CleanMeta(meta!=null&&meta.ContainsKey("artistId")?meta["artistId"]:"",120);
+  t.albumId=CleanMeta(meta!=null&&meta.ContainsKey("albumId")?meta["albumId"]:"",120);
+  t.codec=codec;t.actualQuality=actual;t.sampleRate=sampleRate;t.bitDepth=bitDepth;t.bitRate=bitRate;t.bytes=bytes;
   try{Save("library",json.Serialize(tracks.Values));}catch{}
   Send(new{kind="downloaded",row=t,song=song,quality=quality,codec=codec,actualQuality=actual,sampleRate=sampleRate,bitDepth=bitDepth,bitRate=bitRate,bytes=bytes});
  }

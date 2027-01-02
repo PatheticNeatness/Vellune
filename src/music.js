@@ -1,402 +1,1806 @@
-let connected=false,configured=false,amLists=[],amSongs=[],amListIndex=-1,results=[],cloudTitle='',storefront='',progress='',session=0
-let remote={paused:true,currentTime:0,duration:0,quality:null},serial=0,requestId=0,pending=new Map()
-let native={available:false,loading:true,signedIn:false,name:'',region:''},nativeDevices=null,downloads={}
-let downloadRefresh=0
-const QUALITIES=[['hires','Hi-Res Lossless','ALAC up to 24-bit / 192 kHz'],['lossless','Lossless','ALAC up to 24-bit / 48 kHz'],['high','High quality','AAC 256 kbps'],['efficient','High efficiency','HE-AAC 64 kbps']]
-const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,Number.isFinite(+v)?+v:0))
-const SOUND_CLASSIC_BANDS=[60,250,1000,4000,12000]
-const SOUND_AURORA_BANDS=[31,63,125,250,500,1000,2000,4000,8000,16000]
-const SOUND_CLASSIC_PRESETS={
- flat:{label:'Flat',gains:[0,0,0,0,0]},
- clarity:{label:'Clarity',gains:[1.5,.8,1.2,3.2,2.2]},
- vocals:{label:'Vocals',gains:[-2,-1,3,4,1]},
- bass:{label:'Bass boost',gains:[7,4,1,0,1]},
- old:{label:'Old recordings',gains:[2,0,2,-1,-3]}
+'use strict';
+
+const $ = id => document.getElementById(id);
+const host = window.chrome && window.chrome.webview ? window.chrome.webview : { postMessage() {}, addEventListener() {} };
+const send = s => host.postMessage(s);
+const a = $('audio');
+
+const icons = {
+  wave: 'M2 10v4M7 6v12M12 2v20M17 7v10M22 9v6',
+  plus: 'M12 5v14M5 12h14',
+  songs: 'M9 18V5l12-3v13M9 18a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M21 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M9 9l12-3',
+  album: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  artist: 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a8 6 0 0 1 16 0v2',
+  library: 'M4 19V5a2 2 0 0 1 2-2h2v18H6a2 2 0 0 1-2-2ZM10 3h4v18h-4ZM16 4l4 1v16l-4-1Z',
+  heart: 'M12 21L3 12C-2 5 7-1 12 6 17-1 26 5 21 12Z',
+  recent: 'M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l4 2',
+  list: 'M3 5h17M3 11h10M3 17h7M18 10v8a3 2.5 0 1 1-3-2.5h3l0-6 4 1',
+  search: 'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6',
+  folder: 'M2 19V5q0-2 2-2h6l3 4h7q2 0 2 2v10q0 2-2 2H4q-2 0-2-2ZM2 10h20',
+  eq: 'M4 3v6m0 4v8M12 3v11m0 4v3M20 3v3m0 4v11M1 9h6v4H1zM9 14h6v4H9zM17 6h6v4h-6z',
+  play: 'M6 3l14 9-14 9Z',
+  pause: 'M6 4h4v16H6zM14 4h4v16h-4z',
+  next: 'M4 5l12 7-12 7zM19 5v14',
+  prev: 'M20 5L8 12l12 7zM5 5v14',
+  shuffle: 'M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3',
+  repeat: 'M3 12V9q0-4 4-4h13l-3-3m3 3-3 3M21 12v3q0 4-4 4H4l3 3m-3-3 3-3',
+  volume: 'M3 9h4l5-5v16l-5-5H3zM16 9q3 3 0 6M19 6q6 6 0 12',
+  mute: 'M3 9h4l5-5v16l-5-5H3zM16 10l5 5m0-5-5 5',
+  lyrics: 'M3 4h18v13H9l-6 4ZM7 9h10M7 13h7',
+  more: 'M4 12h.2M12 12h.2M20 12h.2',
+  close: 'M5 5l14 14M5 19 19 5',
+  apple: 'M4 3h16q2 0 2 2v14q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM10 15V8l7-1v7m-7 1a2 2 0 1 1-2-2h2m7 1a2 2 0 1 1-2-2h2',
+  download: 'M12 3v12M7 10l5 5 5-5M4 21h16',
+  dlDone: 'M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20ZM8.5 12.2l2.4 2.4 4.8-5.1',
+  clock: 'M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20ZM12 7v5l3 2',
+  alert: 'M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20ZM12 8v5M12 16.5h.01',
+  settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z',
+  back: 'M15 18l-6-6 6-6',
+  fwd: 'M9 18l6-6-6-6',
+  down: 'M6 9l6 6 6-6',
+  up: 'M18 15l-6-6-6 6',
+  expand: 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7',
+  compress: 'M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7',
+  sync: 'M21 12a9 9 0 0 1-15.4 6.4L3 16M3 12a9 9 0 0 1 15.4-6.4L21 8M21 3v5h-5M3 21v-5h5',
+  grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  rows: 'M4 6h16M4 12h16M4 18h16',
+  palette: 'M12 22a10 10 0 1 1 10-10c0 2.5-1.8 4-4 4h-1.8a2 2 0 0 0-1.8 2.9c.5 1 .1 3.1-2.4 3.1ZM7.5 11.5h.01M10.5 7.5h.01M15 8h.01M17 12h.01',
+  shield: 'M12 2l8 4v6c0 5-3.4 8.7-8 10-4.6-1.3-8-5-8-10V6l8-4Z',
+  info: 'M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20ZM12 16v-4M12 8h.01',
+  trash: 'M3 6h18M8 6V4h8v2M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14',
+  check: 'M5 13l4 4L19 7'
+};
+
+const icon = (n, fill = false) =>
+  '<svg viewBox="0 0 24 24"><path d="' + (icons[n] || icons.songs) + '" style="' +
+  (fill || ['play', 'pause', 'prev', 'next'].includes(n) ? 'fill:currentColor;' : '') +
+  (n === 'more' ? 'stroke-width:4' : '') + '"/></svg>';
+
+const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const btn = (i, t, fn, cls = '', label = '') =>
+  '<button class="' + cls + '" title="' + esc(t) + '" aria-label="' + esc(t) + '" onclick="' + fn + '">' +
+  icon(i, (cls.includes('on') || cls.includes('loved')) && i === 'heart') + label + '</button>';
+const time = s => {
+  const n = Math.max(0, Math.floor(Number(s) || 0));
+  return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
+};
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(+v) ? +v : 0));
+function formatBytes(b) {
+  const n = Number(b) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+  return (n / 1073741824).toFixed(2) + ' GB';
 }
-const SOUND_AURORA_STYLES={
- original:{label:'Aurora 1.0',note:'Warm adaptive tone',intensity:55,bass:60,presence:55,width:55,detail:40},
- adaptive:{label:'Adaptive',note:'Balanced detail and dynamics',intensity:60,bass:58,presence:58,width:60,detail:50},
- reference:{label:'Reference',note:'Narrow, restrained tone',intensity:25,bass:50,presence:50,width:20,detail:30},
- immersive:{label:'Immersive',note:'Wide stereo stage',intensity:70,bass:62,presence:55,width:90,detail:45},
- studio:{label:'Studio',note:'Vocal presence without heavy bass',intensity:55,bass:35,presence:80,width:35,detail:50},
- restore:{label:'Restore',note:'Lift quiet detail and air',intensity:55,bass:55,presence:58,width:50,detail:85},
- impact:{label:'Impact',note:'Full low end and punch',intensity:75,bass:90,presence:55,width:45,detail:40},
- custom:{label:'Custom',note:'Your own Aurora tuning'}
+function formatRelative(ts) {
+  if (!ts) return 'Never';
+  const diff = Math.max(0, Date.now() - ts);
+  if (diff < 60000) return 'Just now';
+  if (diff < 3600000) return Math.floor(diff / 60000) + 'm ago';
+  if (diff < 86400000) return Math.floor(diff / 3600000) + 'h ago';
+  return new Date(ts).toLocaleDateString();
 }
-function newSoundSettings(){
- return {enabled:false,mode:'classic',compareDry:false,classic:{preset:'clarity',strength:100,bass:0,clarity:0,eq:[0,0,0,0,0]},aurora:{style:'adaptive',intensity:60,bass:58,presence:58,width:60,detail:50,eq:[0,0,0,0,0,0,0,0,0,0]}}
+function formatTotalDuration(rows) {
+  const sec = rows.reduce((acc, t) => acc + (Number(t.seconds) || 0), 0);
+  const mins = Math.round(sec / 60);
+  if (mins < 60) return mins + ' min';
+  const h = Math.floor(mins / 60), m = mins % 60;
+  return h + ' hr ' + (m ? m + ' min' : '');
 }
-function ensureSound(){
- if(!S.sound||typeof S.sound!=='object'){
-  const migrated=newSoundSettings()
-  if(Array.isArray(S.eq)){migrated.classic.eq=S.eq.slice(0,5).map(v=>clamp(v,-10,10));migrated.enabled=S.eq.some(v=>Math.abs(+v||0)>.001)}
-  S.sound=migrated
- }
- const d=S.sound,c=d.classic||{},a=d.aurora||{}
- d.mode=d.mode==='aurora'?'aurora':'classic';d.enabled=!!d.enabled;d.compareDry=!!d.compareDry
- d.classic={preset:SOUND_CLASSIC_PRESETS[c.preset]?c.preset:'clarity',strength:clamp(c.strength??100,0,100),bass:clamp(c.bass??0,-100,100),clarity:clamp(c.clarity??0,-100,100),eq:Array.from({length:5},(_,i)=>clamp(c.eq?.[i]??0,-10,10))}
- d.aurora={style:SOUND_AURORA_STYLES[a.style]?a.style:'adaptive',intensity:clamp(a.intensity??60,0,100),bass:clamp(a.bass??58,0,100),presence:clamp(a.presence??58,0,100),width:clamp(a.width??60,0,100),detail:clamp(a.detail??50,0,100),eq:Array.from({length:10},(_,i)=>clamp(a.eq?.[i]??0,-9,9))}
- return d
+
+const STOREFRONTS = [
+  ['us', 'United States'], ['gb', 'United Kingdom'], ['ca', 'Canada'], ['au', 'Australia'],
+  ['de', 'Germany'], ['fr', 'France'], ['jp', 'Japan'], ['kr', 'South Korea'],
+  ['nl', 'Netherlands'], ['se', 'Sweden'], ['no', 'Norway'], ['es', 'Spain'],
+  ['it', 'Italy'], ['br', 'Brazil'], ['mx', 'Mexico'], ['in', 'India'],
+  ['pl', 'Poland'], ['tr', 'Turkey'], ['ru', 'Russia'], ['ua', 'Ukraine'],
+  ['kz', 'Kazakhstan'], ['sg', 'Singapore'], ['hk', 'Hong Kong'], ['tw', 'Taiwan'],
+  ['nz', 'New Zealand'], ['ch', 'Switzerland'], ['at', 'Austria'], ['be', 'Belgium'],
+  ['ie', 'Ireland'], ['fi', 'Finland'], ['dk', 'Denmark'], ['cz', 'Czechia']
+];
+function storefrontName(code) {
+  const c = String(code || '').toLowerCase();
+  const hit = STOREFRONTS.find(([k]) => k === c);
+  return hit ? hit[1] : (c ? c.toUpperCase() : 'United States');
 }
-function classicGains(){
- const d=ensureSound().classic,p=(SOUND_CLASSIC_PRESETS[d.preset]||SOUND_CLASSIC_PRESETS.flat).gains
- return p.map((g,i)=>clamp(g*d.strength/100+(i<2?d.bass*.04:0)+(i>=3?d.clarity*.03:0)+d.eq[i],-12,12))
-}
-function auroraGains(){
- const d=ensureSound().aurora,scale=d.intensity/55
- const low=(d.bass-50)/50*4.5*scale,pres=(d.presence-50)/50*4*scale,det=(d.detail-40)/60*4*scale
- const tone=[0,0,0,0,0,0,0,0,0,0]
- for(let i=0;i<4;i++)tone[i]+=low*(1-i*.18)
- tone[6]+=pres*.55;tone[7]+=pres;tone[8]+=det*.65;tone[9]+=det
- return tone.map((v,i)=>clamp(v+d.eq[i],-12,12))
-}
-function auroraWidth(w){return clamp(.4+clamp(w,0,100)*.012,.4,1.6)}
-function soundActive(){const d=ensureSound();return d.enabled&&!d.compareDry}
-function soundSummary(){
- const d=ensureSound();if(!d.enabled)return 'Sound off';if(d.compareDry)return 'Compare dry'
- return d.mode==='aurora'?'Aurora · '+SOUND_AURORA_STYLES[d.aurora.style].label:'Classic · '+SOUND_CLASSIC_PRESETS[d.classic.preset].label
-}
-function dspConfig(){
- const d=ensureSound()
- if(!d.enabled||d.compareDry)return {mode:'off',preampDb:0,bands:[]}
- const aurora=d.mode==='aurora',gains=aurora?auroraGains():classicGains(),centers=aurora?SOUND_AURORA_BANDS:SOUND_CLASSIC_BANDS
- const bands=centers.map((hz,i)=>({frequency:hz,q:aurora?1.4:(i==0||i==4?0.8:1),gainDb:gains[i]}))
- const maxGain=Math.max(0,...gains)
- return {mode:aurora?'aurora':'classic',preampDb:+(maxGain? -maxGain*(aurora?.7:1)-.2:0).toFixed(3),bands,width:aurora?auroraWidth(d.aurora.width):1,intensity:aurora?d.aurora.intensity:0}
-}
-function restoreAppleCache(raw){
- try{
-  const cache=typeof raw==='string'?JSON.parse(raw||''):raw
-  if(!cache||!Array.isArray(cache.songs)||!Array.isArray(cache.lists))return false
-  for(const t of cache.songs)if(t&&t.id)db.set(t.id,t)
-  amSongs=cache.songs.map(t=>t.id).filter(Boolean);amLists=cache.lists
-  return true
- }catch{return false}
-}
-function saveAppleCache(){
- try{send('cacheAM:'+JSON.stringify({songs:amSongs.map(id=>db.get(id)).filter(Boolean),lists:amLists}))}catch{}
-}
-let nativeDspTimer=0
-function scheduleNativeDsp(){
- clearTimeout(nativeDspTimer)
- nativeDspTimer=setTimeout(()=>{if(isAM()&&native.signedIn)am('dsp',{dsp:dspConfig()})},120)
-}
-const am=(cmd,props={})=>send('am:'+JSON.stringify({cmd,...props}))
-const isAM=()=>{let t=track();return !!t?.apple||!!t?.nativeLocal}
-const media=()=>isAM()?remote:a
-function effectiveQuality(){return S.quality||'lossless'}
-function wantsBitPerfect(t){if(!S.bitPerfect)return false;if(t?.nativeLocal)return true;return ['lossless','hires'].includes(effectiveQuality())}
-function volumeLocked(){return isAM()&&remote.quality?.output?.bitPerfect===true}
-const qualityNames={hires:'Hi-Res Lossless',lossless:'Lossless',high:'High quality',efficient:'High efficiency',aac:'AAC',alac:'ALAC'}
-function qualityTag(q,rate,bits,codec){
- let name=qualityNames[q]||q||codec||'Audio',r=Number(rate)||0,b=Number(bits)||0
- if((codec||'').toLowerCase()==='alac'&&r){return 'ALAC '+b+'-bit / '+(r/1000).toFixed(r%1000?1:0)+' kHz'}
- return name
-}
-function getApple(path){
- return new Promise((resolve,reject)=>{
-  const id=String(++requestId)
-  pending.set(id,{resolve,reject})
-  am('get',{path,id})
-  setTimeout(()=>{if(pending.delete(id))reject(Error('Apple Music request timed out.'))},35000)
- })
-}
-async function pages(path){
- let data=[],seen=new Set(),sid=session
- while(path&&!seen.has(path)){
-  seen.add(path);let r=await getApple(path)
-  if(sid!==session)throw Error('Session changed.')
-  data.push(...r.data);path=r.next
- }
- return data
-}
-function importAM(rows,library=false){
- let ids=[]
- for(let item of rows){
-  if(!['library-songs','songs'].includes(item.type))continue
-  let x=item.attributes||{},cat=item.type=='songs'?item.id:x.playParams?.catalogId||item.relationships?.catalog?.data?.[0]?.id
-  let id='am_'+item.id
-  let url=x.artwork?.url?.replace('{w}','256').replace('{h}','256')
-  if(url&&!/^https:\/\/[\w.-]+\.mzstatic\.com\//i.test(url))url=null
-  db.set(id,{id,apple:true,inLibrary:library||db.get(id)?.inLibrary,song:cat||db.get(id)?.song,title:x.name||'Untitled',artist:x.artistName||'Unknown artist',album:x.albumName||'Unknown album',seconds:(x.durationInMillis||0)/1000,image:url})
-  ids.push(id)
- }
- return ids
-}
-function nativeSection(){
- if(!native.available)return '<p>VelluneHelper.exe is missing from the app folder. Restore it to use native FairPlay playback and downloads.</p>'
- if(native.loading)return '<p>Checking native FairPlay sign-in…</p>'
- if(native.signedIn)return '<p>Signed in as '+esc(native.name||'Apple ID')+(native.region?' · '+esc(native.region):'')+'. Lossless ALAC is decrypted on this PC.</p>'+btn('close','Sign out','nativeLogout()','secondary','Sign out')
- return '<p>Sign in to Apple\'s native FairPlay service to play and download Lossless and Hi-Res Lossless. This is separate from the Apple Music web library sign-in and supports two-factor authentication.</p>'+btn('apple','Sign in','nativeSignIn()','primary','Sign in for FairPlay')
-}
-function cloudHome(){
- let v=$('view');shown=[]
- let buttons=connected?btn('recent','Refresh','syncAM()','primary','Sync library')+btn('close','Disconnect',"am('forget')",'secondary','Disconnect'):btn('apple','Connect','setupAM()','primary',configured?'Reconnect':'Connect Apple Music')
- let html='<div id=hero><div id=disc></div><div class=cap>Vellune &nbsp; / &nbsp; Apple Music &amp; FairPlay</div><h1>Apple Music</h1><p>'+esc(progress||(connected?amSongs.length+' songs · '+amLists.length+' playlists':'Your library, playlists and queue in Vellune.'))+'</p><div class=line>'+buttons+'</div></div>'
- html+='<div class="line toolbar"><h2>'+(connected?'Library':'Connect your library')+'</h2></div>'
- if(!connected)html+='<p>Sign in with your Apple Music account on Apple\'s own web page. Vellune keeps the web session for library and catalog access, then uses native FairPlay for all Apple Music playback and downloads.</p>'
- else html+=btn('songs','Apple Music songs',"go('amsongs')",'secondary','Songs · '+amSongs.length)+'<div class="line toolbar"><h2>Apple Music playlists</h2></div><div class=groups>'+amLists.map((l,i)=>'<button class=group onclick="openAM('+i+')"><div class=art>'+icon('list')+'</div><b>'+esc(l.attributes?.name||'Playlist')+'</b></button>').join('')+'</div>'
- html+='<div class="line toolbar"><h2>Native FairPlay</h2></div>'+nativeSection()
- if(native.signedIn)html+='<div class="line">'+btn('eq','Sound & quality and downloads','quality()','secondary','Sound & quality')+'</div>'
- v.innerHTML=html
-}
-function setupAM(){am('connect')}
-function nativeSignIn(error=''){
- modal('FairPlay sign-in','<p>Use your Apple ID to let Vellune request native ALAC keys from Apple. Two-factor authentication is supported. Your password goes only to Vellune\'s helper process and Apple over TLS; it is not saved. The native Apple session is stored in the native folder of Vellune\'s active data folder.</p>'+(error?'<p style="color:#ffb6a8">'+esc(error)+'</p>':'')+'<form id=nativeSignInForm><input id=appleId type=email required autocomplete=username placeholder="Apple ID"><input id=applePassword type=password required autocomplete=current-password placeholder="Apple ID password"><button class=primary>Continue</button></form>')
- $('modal').dataset.kind='nativeSignIn'
- $('nativeSignInForm').onsubmit=e=>{
-  e.preventDefault();let u=$('appleId').value.trim(),p=$('applePassword').value;$('applePassword').value=''
-  if(!u||!p)return;$('modal').close();note('Contacting Apple…');am('nativeLogin',{username:u,password:p})
- }
-}
-function nativeCode(resent=false){
- modal('Two-factor authentication','<p>'+(resent?'A new code was requested. ':'')+'Enter the verification code Apple sent to your devices.</p><form id=nativeCodeForm><input id=appleCode required inputmode=numeric autocomplete=one-time-code maxlength=8 placeholder="Verification code"><button class=primary>Verify</button></form><div class="line"><button class=secondary onclick="am(\'nativeLoginResend\')">Resend code</button><button onclick="nativeLoginCancel()">Cancel sign-in</button></div>')
- $('modal').dataset.kind='nativeCode'
- $('nativeCodeForm').onsubmit=e=>{e.preventDefault();let code=$('appleCode').value.trim();if(!code)return;$('modal').close();note('Verifying with Apple…');am('nativeLoginCode',{code})}
- $('appleCode').focus()
-}
-function nativeLoginCancel(){$('modal').close();am('nativeLoginCancel')}
-function nativeLogout(){
- if(Object.values(downloads).some(d=>d.state=='downloading'||d.state=='queued')){note('Wait for downloads to finish before signing out.');return}
- if(isAM()){serial++;am('stop')}
- native.signedIn=false;native.name='';native.region='';am('nativeLogout');if(page=='apple')cloudHome();player()
-}
-function qualityRefresh(){if($('modal').open&&$('modal').dataset.kind=='quality')quality()}
-function qualityNow(){
- let q=remote.quality;if(!q?.path)return ''
- let p=q.path,src=q.source||{},out=q.output||{},name=qualityNames[p.quality]||p.quality||'Native audio'
- let delivered=qualityTag(p.quality,src.sampleRate,src.bitDepth,src.codec)
- let output=out.format?('<p><b>Output</b> '+esc((out.backend||'audio')+(out.exclusive?' · exclusive':' · shared'))+' · '+esc(out.format)+' · '+esc(String(out.sampleRate||out.hardwareRate||0))+' Hz'+(out.bitPerfect?' · bit-perfect':'')+'</p>'):''
- let line='<p><b>Now playing</b> '+esc(delivered)+(p.requestedQuality&&p.requestedQuality!=p.quality?' <span class="by">(requested '+esc(qualityNames[p.requestedQuality]||p.requestedQuality)+')</span>':'')+'</p>'+output
- if(p.bitPerfect)line+='<p>Bit-perfect exclusive WASAPI at the source format. Digital volume is fixed at 100%.</p>'
- else if(p.resampled)line+='<p>The Windows audio path is resampling the decoded audio.</p>'
- return line
-}
-function downloadProgressHtml(){
- let rows=Object.entries(downloads).filter(([,d])=>d.state=='downloading'||d.state=='queued')
- if(!rows.length)return ''
- return '<h3>Downloads in progress</h3>'+rows.map(([id,d])=>'<div style="margin:10px 0"><div class="line"><span class="cut">'+esc(d.title||id)+'</span><div class=spacer></div><span class=by>'+Math.round((d.progress||0)*100)+'%</span></div><div class=progress><span style="width:'+Math.round((d.progress||0)*100)+'%"></span></div></div>').join('')
-}
-function soundRange(section,key,label,value,min,max,unit=''){
- return '<div class="soundSlider"><div class="line"><span>'+esc(label)+'</span><div class=spacer></div><output>'+esc(value+unit)+'</output></div><input type=range aria-label="'+esc(label)+'" min='+min+' max='+max+' value='+value+' data-unit="'+esc(unit)+'" oninput="setSoundValue(\''+section+'\',\''+key+'\',this.value,this)" onchange="save();player()"></div>'
-}
-function soundBandRange(section,index,label,value,min,max){
- return '<div class="soundSlider"><div class="line"><span>'+esc(label)+'</span><div class=spacer></div><output>'+esc(value+' dB')+'</output></div><input type=range aria-label="'+esc(label)+'" min='+min+' max='+max+' value='+value+' data-unit=" dB" oninput="setSoundBand(\''+section+'\','+index+',this.value,this)" onchange="save();player()"></div>'
-}
-function soundPanel(){
- const d=ensureSound(),c=d.classic,a=d.aurora,cls=id=>d.mode===id?'on':''
- let h='<h3>Sound engine</h3><p class=by>Classic and Aurora are Vellune\'s Windows implementations of the two Takt-style engines. Classic shapes tone with EQ and tone controls. Aurora adds adaptive dynamics, stereo width and a 10-band EQ.</p>'
- h+='<div class="line">'+'<button id=soundToggle class="'+(d.enabled?'primary':'secondary')+'" onclick="toggleSound()">'+icon('eq')+'Sound processing: '+(d.enabled?'On':'Off')+'</button>'+'<button id=soundCompare class="secondary '+(d.compareDry?'on':'')+'" onclick="toggleCompareDry()">Compare dry: '+(d.compareDry?'On':'Off')+'</button></div>'
- h+='<div class=groups style="grid-template-columns:1fr 1fr;gap:10px"><button class="choice '+cls('classic')+'" onclick="setSoundMode(\'classic\')"><b>Classic</b><br><span class=by>EQ presets, strength and tone controls</span></button><button class="choice '+cls('aurora')+'" onclick="setSoundMode(\'aurora\')"><b>Aurora</b><br><span class=by>Styles, adaptive dynamics, width and 10-band EQ</span></button></div>'
- if(d.mode==='classic'){
-  h+='<h3>Classic tone</h3><div style="display:flex;flex-wrap:wrap;gap:8px">'+Object.entries(SOUND_CLASSIC_PRESETS).map(([key,p])=>'<button class="secondary '+(c.preset===key?'on':'')+'" onclick="setClassicPreset(\''+key+'\')">'+esc(p.label)+'</button>').join('')+'</div>'
-  h+=soundRange('classic','strength','Effect strength',c.strength,0,100,'%')
-  h+=soundRange('classic','bass','Bass boost',c.bass,-100,100,'%')
-  h+=soundRange('classic','clarity','Clarity boost',c.clarity,-100,100,'%')
-  h+='<h4>Five-band EQ</h4>'+SOUND_CLASSIC_BANDS.map((hz,i)=>soundBandRange('classic',i,hz+' Hz',c.eq[i],-10,10)).join('')
- }else{
-  const style=SOUND_AURORA_STYLES[a.style]
-  h+='<h3>Aurora style</h3><div style="display:flex;flex-wrap:wrap;gap:8px">'+Object.entries(SOUND_AURORA_STYLES).map(([key,s])=>'<button class="secondary '+(a.style===key?'on':'')+'" onclick="setAuroraStyle(\''+key+'\')">'+esc(s.label)+'</button>').join('')+'</div><p class=by>'+esc(style.note)+'</p>'
-  h+=soundRange('aurora','intensity','Intensity',a.intensity,0,100,'%')
-  h+=soundRange('aurora','bass','Fullness / bass',a.bass,0,100,'%')
-  h+=soundRange('aurora','presence','Vocal presence',a.presence,0,100,'%')
-  h+=soundRange('aurora','width','Stereo width',a.width,0,100,'%')
-  h+=soundRange('aurora','detail','Detail',a.detail,0,100,'%')
-  h+='<h4>Aurora graphic EQ</h4>'+SOUND_AURORA_BANDS.map((hz,i)=>soundBandRange('aurora',i,hz+' Hz',a.eq[i],-9,9)).join('')
- }
- h+='<p class=by>Bit-perfect exclusive playback bypasses all DSP. Other Apple Music streams use the native DSP path; local files use Web Audio. Sound changes take effect live while a native player is active. Compare dry temporarily bypasses processing.</p>'
- return h
-}
-function setSoundMode(mode){const d=ensureSound();d.mode=mode==='aurora'?'aurora':'classic';d.enabled=true;save();applySound();quality();player()}
-function toggleSound(){const d=ensureSound();d.enabled=!d.enabled;save();applySound();quality();player()}
-function toggleCompareDry(){const d=ensureSound();d.compareDry=!d.compareDry;save();applySound();quality();player()}
-function setClassicPreset(preset){const d=ensureSound();if(!SOUND_CLASSIC_PRESETS[preset])return;d.mode='classic';d.classic.preset=preset;d.enabled=true;save();applySound();quality();player()}
-function setAuroraStyle(style){const d=ensureSound();if(!SOUND_AURORA_STYLES[style])return;d.mode='aurora';d.aurora.style=style;if(style!=='custom'){const s=SOUND_AURORA_STYLES[style];Object.assign(d.aurora,{intensity:s.intensity,bass:s.bass,presence:s.presence,width:s.width,detail:s.detail})}d.enabled=true;save();applySound();quality();player()}
-function setSoundValue(section,key,value,input){
- const d=ensureSound(),min=+input.min,max=+input.max
- d[section][key]=clamp(value,min,max);if(section==='aurora')d.aurora.style='custom';d.enabled=true
- let out=input.closest('.soundSlider')?.querySelector('output');if(out)out.textContent=Math.round(+value)+(input.dataset.unit||'');paint(input)
- let b=$('soundToggle');if(b){b.className='primary';b.innerHTML=icon('eq')+'Sound processing: On'}
- applySound();player()
-}
-function setSoundBand(section,index,value,input){
- const d=ensureSound(),min=+input.min,max=+input.max
- d[section].eq[index]=clamp(value,min,max);if(section==='aurora')d.aurora.style='custom';d.enabled=true
- let out=input.closest('.soundSlider')?.querySelector('output');if(out)out.textContent=Math.round(+value)+' dB';paint(input)
- let b=$('soundToggle');if(b){b.className='primary';b.innerHTML=icon('eq')+'Sound processing: On'}
- applySound();player()
-}
-function quality(){
- let q=S.quality||'lossless',selected=effectiveQuality(),h='<div id=qualityDialog>'
- if(remote.quality)h+=qualityNow()
- h+='<h3>Apple Music playback</h3>'
- if(!native.available)h+='<p>Native FairPlay is unavailable because VelluneHelper.exe is missing.</p>'
- else if(native.loading)h+='<p>Checking the native FairPlay sign-in…</p>'
- else if(!native.signedIn)h+='<p>Sign in to native FairPlay to play and download Lossless and Hi-Res Lossless.</p>'+btn('apple','Sign in for FairPlay','nativeSignIn()','primary','Sign in for FairPlay')
- else h+='<p>Native FairPlay is signed in'+(native.region?' · '+esc(native.region):'')+'. Quality and output changes apply to the next track.</p>'
- h+=QUALITIES.map(([id,label,detail])=>{let locked=(id=='lossless'||id=='hires')&&!native.signedIn;return '<button class="choice '+(selected==id?'on':'')+'" style="display:block;text-align:left" onclick="chooseQuality(\''+id+'\')"><b>'+esc(label)+'</b>'+(locked?' <span class="by">(requires FairPlay sign-in)</span>':'')+'<br><span class="by">'+esc(detail)+'</span></button>'}).join('')
- if(native.signedIn){
-  h+='<h3>Output</h3>'
-  if(nativeDevices===null){h+='<p>Loading audio outputs…</p>';am('nativeDevices')}
-  else{
-   h+='<select id=nativeDevice onchange="setNativeDevice(this.value)" style="width:100%;margin-bottom:12px"><option value="">System default</option>'+nativeDevices.filter(d=>d.exclusive).map(d=>'<option value="'+esc(d.id)+'" '+(S.device==d.id?'selected':'')+'>'+esc(d.name)+'</option>').join('')+'</select>'
-   h+='<button class="secondary '+(S.bitPerfect?'on':'')+'" onclick="toggleBitPerfect()">'+icon('wave')+'Bit-perfect exclusive: '+(S.bitPerfect?'On':'Off')+'</button>'
-   h+='<p>A named device uses WASAPI shared mode unless Bit-perfect is On and the delivered track is stereo lossless. Bit-perfect sends decoded ALAC directly to the device at its source rate and depth, with unity volume and no DSP. AAC stays shared. Shared mode can resample to the Windows mix format. If the device or track cannot satisfy bit-perfect, playback reports an error.</p>'
+
+const CACHE_TTL_MS = 30 * 60 * 1000; // 30 min staleness check (instant paint from cache always!)
+const QUALITIES = [
+  ['hires', 'Hi-Res Lossless', 'ALAC up to 24-bit / 192 kHz'],
+  ['lossless', 'Lossless', 'ALAC up to 24-bit / 48 kHz'],
+  ['high', 'High quality', 'AAC 256 kbps'],
+  ['efficient', 'High efficiency', 'HE-AAC 64 kbps']
+];
+const DOWNLOAD_QUALITIES = [
+  ['hires', 'Hi-Res Lossless', 'ALAC up to 24-bit / 192 kHz · Largest files'],
+  ['lossless', 'Lossless', 'ALAC up to 24-bit / 48 kHz · CD / Studio lossless']
+];
+const qualityNames = {
+  hires: 'Hi-Res Lossless', lossless: 'Lossless', high: 'High quality',
+  efficient: 'High efficiency', aac: 'AAC', alac: 'ALAC'
+};
+
+// ---- Shared Application State ----
+let S = {
+  fav: [], lists: [], history: [], queue: [], idx: -1, vol: 75, eq: [0, 0, 0, 0, 0],
+  repeat: 0, shuffle: false, sort: 'Title', quality: 'lossless', downloadQuality: 'lossless',
+  showDownloadQualityBadge: true, device: '', bitPerfect: false, sound: null,
+  preferredStorefront: '',
+  ui: {
+    accent: 'coral',
+    artworkBackdrop: true,
+    animateBackdrop: true,
+    lyricsBlur: true,
+    progressStyle: 'wavy',
+    miniBackdrop: true,
+    miniIntensity: 78,
+    artistAlbumsGrid: true
   }
-  h+=downloadProgressHtml()
- }else if(Object.keys(downloads).length)h+=downloadProgressHtml()
- h+=soundPanel()
- h+='<h3>Local files</h3><p>Local tracks use the Web Audio path. Apple Music and downloaded ALAC use the native DSP path; bit-perfect exclusive playback bypasses both.</p>'
- h+='<p class="by">Apple decides which rendition is available. A Hi-Res request can fall back; playback and every download display the actual delivered format. DRM-protected audio is decrypted into app data for this PC only; respect Apple\'s terms.</p></div>'
- modal('Sound & quality',h);$('modal').dataset.kind='quality'
+};
+let db = new Map();
+let downloadedBySong = new Map();
+let appInfo = { version: '0.7.0', downloadDir: '', defaultDownloadDir: '', dataDir: '', fullscreen: false };
+let accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
+let cacheStatsData = null;
+
+let connected = false, configured = false, syncingLibrary = false;
+let amLists = [], amSongs = [], amAlbums = [], amArtists = [];
+let amLibrarySyncedAt = 0;
+let amPlaylistCache = new Map(); // id -> { syncedAt, ids, tracks, name, description, curator, artwork }
+let amAlbumCache = new Map();    // id -> { syncedAt, album, tracks, catalogTracks, fullLoaded }
+let amArtistCache = new Map();   // id -> { syncedAt, artist, topSongs, albums, bio, origin, bornOrFormed, genres }
+let lyricsCache = new Map();     // key -> { lines, isSynced, source }
+let searchState = { query: '', songs: [], albums: [], artists: [], playlists: [], loading: false };
+let activeDetail = null;         // current albumDetail / artistDetail / amPlaylist state
+let settingsTab = 'account';
+let libraryTab = 'songs';
+let libraryFilter = 'all';       // all | downloaded | local | apple
+let progress = '', storefront = '', session = 0;
+let remote = { paused: true, currentTime: 0, duration: 0, quality: null };
+let serial = 0, requestId = 0, pending = new Map(), cachePending = new Map(), lyricsPending = new Map();
+let native = { available: false, loading: true, signedIn: false, name: '', region: '' };
+let nativeDevices = null, downloads = {}, downloadRefresh = 0;
+
+function ensureUiSettings() {
+  if (!S.ui || typeof S.ui !== 'object') S.ui = {};
+  const defaults = {
+    accent: 'coral', artworkBackdrop: true, animateBackdrop: true,
+    lyricsBlur: true, progressStyle: 'wavy', miniBackdrop: true,
+    miniIntensity: 78, artistAlbumsGrid: true
+  };
+  S.ui = Object.assign(defaults, S.ui);
+  if (S.showDownloadQualityBadge === undefined) S.showDownloadQualityBadge = true;
+  if (!S.downloadQuality || !['lossless', 'hires'].includes(S.downloadQuality)) S.downloadQuality = 'lossless';
+  document.documentElement.dataset.accent = S.ui.accent || 'coral';
+  return S.ui;
 }
-function sound(){quality()}
-function chooseQuality(q){
- if((q=='lossless'||q=='hires')&&!native.signedIn){note('Sign in to native FairPlay for lossless playback.');nativeSignIn();return}
- S.quality=q;save();quality();player()
-}
-function setNativeDevice(id){S.device=id||'';save();quality()}
-function toggleBitPerfect(){S.bitPerfect=!S.bitPerfect;save();quality();player()}
-function nativeEvent(m){
- if(m.kind=='native'){
-  native=Object.assign(native,m);if(!native.available)native.signedIn=false
-  if(page=='apple')cloudHome();player();qualityRefresh();return true
- }
- if(m.kind=='nativeLoginStarted'){note('Contacting Apple…');return true}
- if(m.kind=='native2fa'){nativeCode(m.resent);return true}
- if(m.kind=='nativeLoginDone'){
-  if(['nativeSignIn','nativeCode'].includes($('modal').dataset.kind))$('modal').close()
-  native.loading=false;note('FairPlay connected.');if(page=='apple')cloudHome();qualityRefresh();player();return true
- }
- if(m.kind=='nativeLoginError'){
-  native.loading=false
-  if($('modal').dataset.kind=='nativeCode')$('modal').close()
-  if(native.available)nativeSignIn(m.text);else note(m.text);return true
- }
- if(m.kind=='nativeDevices'){nativeDevices=Array.isArray(m.devices)?m.devices:[];if(m.error)note(m.error);qualityRefresh();return true}
- if(m.kind=='nativeQuality'){
-  if(String(m.serial)!=String(serial))return true
-  remote.quality=m;qualityRefresh();player();return true
- }
- if(m.kind=='download'){
-  let old=downloads[m.id]||{};downloads[m.id]=Object.assign(old,m)
-  if(m.state=='downloading'&&old.state!='downloading')note('Downloading '+m.title+'…')
-  if(m.state=='error')note('Download failed: '+m.text,6000)
-  if(page=='downloads'){
-   if(m.state=='downloading'){
-    if(!downloadRefresh)downloadRefresh=setTimeout(()=>{downloadRefresh=0;if(page=='downloads')render()},250)
-   }else render()
+
+// ---- Artwork Proxy (Same-Origin + On-Disk Cache for Instant Load & Canvas Color Extraction) ----
+function sizeAppleArtUrl(raw, size = 300) {
+  if (!raw) return '';
+  let url = String(raw).replace(/\{w\}/g, String(size)).replace(/\{h\}/g, String(size));
+  // Upgrade existing mzstatic /256x256bb.jpg dimensions when larger art is requested
+  if (size > 300 && /^https:\/\/[\w.-]+\.mzstatic\.com\//i.test(url)) {
+    url = url.replace(/\/\d+x\d+([a-z]{0,4})\.(jpg|jpeg|png|webp)(\?.*)?$/i, '/' + size + 'x' + size + '$1.$2$3');
   }
-  qualityRefresh();return true
- }
- if(m.kind=='downloaded'){
-  db.set(m.row.id,m.row)
-  note('Downloaded '+m.row.title+' · '+qualityTag(m.actualQuality,m.sampleRate,m.bitDepth,m.codec),5000)
-  if(page=='downloads'||page=='songs')render()
-  qualityRefresh();return true
- }
- return false
+  return url;
 }
-async function syncAM(){
- let sid=++session;progress='Syncing library…';if(page=='apple')cloudHome()
- try{
-  let [songs,lists]=await Promise.all([pages('/v1/me/library/songs?limit=100&include=catalog'),pages('/v1/me/library/playlists?limit=100')])
-  if(session!=sid)return
-  for(let t of db.values())if(t.apple)t.inLibrary=false
-  amSongs=importAM(songs,true);amLists=lists
-  if(amListIndex>=amLists.length)amListIndex=-1
-  saveAppleCache()
-  progress='';note('Synced '+amSongs.length+' songs and '+lists.length+' playlists')
- }catch(e){if(sid==session){progress='Sync failed · try again';note(e.message)}}
-  if(sid==session){
-   if(!current&&S.idx>=0&&db.has(S.queue[S.idx]))load(S.idx,false)
-   else{render();player()}
+function imgUrl(raw, size = 300) {
+  if (!raw) return '';
+  if (raw.startsWith('/art/') || raw.startsWith('/img?')) return raw;
+  const sized = sizeAppleArtUrl(raw, size);
+  if (/^https:\/\/[\w.-]+\.mzstatic\.com\//i.test(sized)) {
+    return '/img?u=' + encodeURIComponent(sized);
+  }
+  return '';
+}
+function trackArtSrc(t, size = 300) {
+  if (!t) return '';
+  if (t.image) return imgUrl(t.image, size);
+  if (t.cover) return '/art/' + encodeURIComponent(t.id) + '?v=' + (t.stamp || 0);
+  const dl = t.song ? downloadedBySong.get(String(t.song)) : null;
+  if (dl && dl.image) return imgUrl(dl.image, size);
+  return '';
+}
+function artHtml(t, size = 300, fallbackIcon = 'songs') {
+  const src = trackArtSrc(t, size);
+  return src
+    ? '<img loading="lazy" class="art" src="' + esc(src) + '" alt="">'
+    : '<div class="art">' + icon(fallbackIcon) + '</div>';
+}
+function rawArtHtml(url, size = 300, fallbackIcon = 'album') {
+  const src = imgUrl(url, size);
+  return src
+    ? '<img loading="lazy" class="art" src="' + esc(src) + '" alt="">'
+    : '<div class="art">' + icon(fallbackIcon) + '</div>';
+}
+
+// ---- Download Index & Indicators (Requirement #2) ----
+function rebuildDownloadIndex() {
+  downloadedBySong.clear();
+  for (const t of db.values()) {
+    if (t && t.nativeLocal && t.song) {
+      downloadedBySong.set(String(t.song), t);
+    }
   }
 }
-async function openAM(i){
- const l=amLists[i];note('Loading playlist…')
- try{
-  let rows=await pages('/v1/me/library/playlists/'+encodeURIComponent(l.id)+'/tracks?limit=100')
-  results=importAM(rows);amListIndex=i;cloudTitle=l.attributes.name;go('amresults');note(results.length+' songs')
- }catch(e){note(e.message)}
+function getDownloadedTrack(t) {
+  if (!t) return null;
+  if (t.nativeLocal) return t;
+  if (t.song) return downloadedBySong.get(String(t.song)) || null;
+  return null;
 }
-async function searchAM(q){
- if(!connected){go('apple');return}
- try{
-  if(!storefront)storefront=(await getApple('/v1/me/storefront')).data[0].id
-  let r=await getApple('/v1/catalog/'+storefront+'/search?types=songs&limit=25&term='+encodeURIComponent(q))
-  results=importAM(r.results.songs?.data||[]);amListIndex=-1;cloudTitle='Search · '+q;go('amresults')
- }catch(e){note(e.message)}
+function getTrackDownloadState(t) {
+  if (!t) return { state: 'none', progress: 0, entry: null };
+  const saved = getDownloadedTrack(t);
+  if (saved) return { state: 'done', progress: 1, entry: saved };
+  const songId = t.song ? String(t.song) : '';
+  if (songId && downloads[songId]) {
+    const d = downloads[songId];
+    if (d.state === 'downloading') return { state: 'downloading', progress: d.progress || 0, entry: null };
+    if (d.state === 'queued') return { state: 'queued', progress: 0, entry: null };
+    if (d.state === 'error') return { state: 'error', progress: 0, entry: null, error: d.text || '' };
+  }
+  return { state: 'none', progress: 0, entry: null };
 }
-function cloudEvent(m){
- switch(m.kind){
-  case 'response':{
-   let p=pending.get(m.id);if(!p)return
-   pending.delete(m.id)
-   try{if(m.error)throw Error(m.error);p.resolve(JSON.parse(m.body))}catch(e){p.reject(e)}return}
-  case 'connected':connected=configured=true;go('apple');syncAM();return
-  case 'disconnected':
-  case 'authExpired':{
-   serial++;session++;connected=configured=false;progress=storefront='';amSongs=[];amLists=[];amListIndex=-1;results=[]
-   let t=track();if(t&&!t.nativeLocal){serial++;am('stop');remote.paused=true;remote.quality=null;current='';S.idx=-1;a.removeAttribute('src');a.load()}
-   for(let [id,t] of db)if(t.apple)db.delete(id)
-   S.idx=S.queue.slice(0,S.idx+1).filter(id=>db.has(id)).length-1
-   S.queue=S.queue.filter(id=>db.has(id));save();go('apple');player()
-   if(m.kind=='authExpired')note(m.text||'Apple Music web session expired. Connect Apple Music again.',7000)
-   return}
-  case 'status':
-   if(!isAM()||String(serial)!=m.serial)return
-   let before=remote.paused,oldQuality=remote.quality
-   remote={paused:!m.playing,currentTime:m.position,duration:m.duration||track().seconds,quality:oldQuality}
-   if(before&&!remote.paused)a.onplaying()
-   if(before!=remote.paused)player();else tick();return
-  case 'ended':if(isAM()&&String(serial)==m.serial){remote.paused=true;remote.currentTime=remote.duration;a.onended()}return
-  case 'appleError':remote.paused=true;remote.quality=null;player();note(m.text,6000);return
- }
+function formatDownloadQualityTag(entry) {
+  if (!entry) return '';
+  const bits = Number(entry.bitDepth) || 0;
+  const rate = Number(entry.sampleRate) || 0;
+  const codec = (entry.codec || '').toUpperCase();
+  if (bits > 0 && rate > 0) {
+    const khz = rate % 1000 === 0 ? (rate / 1000) + 'k' : (rate / 1000).toFixed(1) + 'k';
+    return (codec || 'ALAC') + ' ' + bits + 'b/' + khz;
+  }
+  if (entry.actualQuality === 'hires') return 'Hi-Res';
+  if (entry.actualQuality === 'lossless') return 'Lossless';
+  return codec || 'Offline';
 }
-async function resolveCatalog(t){
- if(t.song)return t.song
- if(t.id.startsWith('am_i.')&&connected){
-  try{
-   let r=await getApple('/v1/me/library/songs/'+encodeURIComponent(t.id.slice(3))+'?include=catalog')
-   let row=r.data?.[0]
-   t.song=row?.relationships?.catalog?.data?.[0]?.id||row?.attributes?.playParams?.catalogId||''
-  }catch{}
- }
- return t.song||''
+function collectionDownloadCounts(rows) {
+  let total = 0, saved = 0, inProgress = 0;
+  const seen = new Set();
+  for (const t of rows || []) {
+    if (!t) continue;
+    const key = t.song || t.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!t.apple && !t.nativeLocal) continue;
+    total++;
+    const st = getTrackDownloadState(t).state;
+    if (st === 'done') saved++;
+    else if (st === 'downloading' || st === 'queued') inProgress++;
+  }
+  return { total, saved, inProgress, allDone: total > 0 && saved === total };
 }
-async function downloadSong(id,quality){
- let t=db.get(id);if(!t)return
- if(!native.available){note('VelluneHelper.exe is missing from the app folder.');return}
- if(!native.signedIn){note('Sign in to native FairPlay to download lossless music.');nativeSignIn();return}
- if(quality!='lossless'&&quality!='hires')return
- let song=await resolveCatalog(t)
- if(!song){note('No Apple catalog match is available for this track.');return}
- if(downloads[song]?.state=='downloading'||downloads[song]?.state=='queued')return note('That song is already downloading.')
- downloads[song]=Object.assign(downloads[song]||{},{state:'queued',id:song,title:t.title,quality})
- am('nativeDownload',{song:String(song),quality,meta:{title:t.title,artist:t.artist,album:t.album,seconds:t.seconds,image:t.image||''}})
+function trackDownloadCellHtml(t, rowIndex) {
+  if (!t) return '<span class="dl-cell"></span>';
+  if (!t.apple && !t.nativeLocal) return '<span class="dl-cell"></span>';
+  const songAttr = t.song ? ' data-dl-song="' + esc(t.song) + '" data-row-idx="' + rowIndex + '"' : '';
+  const info = getTrackDownloadState(t);
+  if (info.state === 'done') {
+    const tag = S.showDownloadQualityBadge ? formatDownloadQualityTag(info.entry) : '';
+    const tip = 'Downloaded · ' + formatDownloadQualityTag(info.entry) + (info.entry && info.entry.bytes ? ' · ' + formatBytes(info.entry.bytes) : '');
+    return '<span class="dl-cell"' + songAttr + ' title="' + esc(tip) + '">' +
+      '<span class="dl-saved' + (tag ? '' : ' compact') + '">' + icon('dlDone') + (tag ? '<span>' + esc(tag) + '</span>' : '') + '</span></span>';
+  }
+  if (info.state === 'downloading') {
+    const pct = Math.round((info.progress || 0) * 100);
+    const circ = 50.26;
+    const offset = circ * (1 - clamp(info.progress || 0, 0, 1));
+    return '<span class="dl-cell"' + songAttr + ' title="Downloading ' + pct + '%"><span class="dl-ring">' +
+      '<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" stroke="rgba(255,255,255,0.18)" stroke-width="2.2" fill="none"/>' +
+      '<circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="2.2" fill="none" stroke-dasharray="' + circ + '" stroke-dashoffset="' + offset.toFixed(1) + '"/></svg>' +
+      '<span>' + pct + '%</span></span></span>';
+  }
+  if (info.state === 'queued') {
+    return '<span class="dl-cell"' + songAttr + ' title="Queued for download"><span class="dl-queued">' + icon('clock') + '</span></span>';
+  }
+  if (info.state === 'error') {
+    return '<span class="dl-cell"' + songAttr + '>' + btn('alert', 'Download failed — click to retry', "event.stopPropagation();downloadSong(shown[" + rowIndex + "].id,S.downloadQuality||'lossless')", 'dl-error-btn') + '</span>';
+  }
+  if (native.available) {
+    return '<span class="dl-cell"' + songAttr + '>' + btn('download', 'Download (' + (qualityNames[S.downloadQuality || 'lossless']) + ')', "event.stopPropagation();downloadSong(shown[" + rowIndex + "].id,S.downloadQuality||'lossless')", 'dl-quick-btn') + '</span>';
+  }
+  return '<span class="dl-cell"' + songAttr + '></span>';
 }
-async function cloudPlay(){
- let t=track();if(!t)return
- let n=++serial
- if(t.nativeLocal){
-  remote={paused:true,currentTime:0,duration:t.seconds||0,quality:null}
-  let bp=wantsBitPerfect(t)
-  am('playfile',{serial:String(n),id:t.id,volume:String(bp?1:(a.muted?0:a.volume)),device:S.device||'',bitPerfect:bp,dsp:dspConfig()});return
- }
- if(!connected)return go('apple')
- if(!t.song)await resolveCatalog(t)
- if(n!==serial||t!==track()||!connected)return
- if(!t.song)return note('No Apple catalog match for this track.')
- if(!native.available){note('VelluneHelper.exe is missing. Native FairPlay is required for Apple Music playback.');return}
- if(!native.signedIn){note('Sign in to native FairPlay to play Apple Music.');nativeSignIn();return}
- remote={paused:true,currentTime:0,duration:t.seconds||0,quality:null}
- let bp=wantsBitPerfect(t)
- am('play',{serial:String(n),song:String(t.song),quality:effectiveQuality(),device:S.device||'',bitPerfect:bp,volume:String(bp?1:(a.muted?0:a.volume)),dsp:dspConfig()})
+function patchDownloadCells(songId) {
+  if (!songId) return;
+  document.querySelectorAll('[data-dl-song="' + CSS.escape(String(songId)) + '"]').forEach(el => {
+    const idx = Number(el.dataset.rowIdx);
+    const t = Number.isFinite(idx) ? shown[idx] : null;
+    if (t) el.outerHTML = trackDownloadCellHtml(t, idx);
+  });
 }
-function seekTo(t){if(isAM())am('seek',{seconds:String(t)});else a.currentTime=t}
-function cloudVolume(){
- if(!isAM())return
- if(volumeLocked())return
- am('volume',{volume:String(a.muted?0:a.volume)})
+
+// ---- Sound Engines (Classic + Aurora DSP) ----
+const SOUND_CLASSIC_BANDS = [60, 250, 1000, 4000, 12000];
+const SOUND_AURORA_BANDS = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+const SOUND_CLASSIC_PRESETS = {
+  flat: { label: 'Flat', gains: [0, 0, 0, 0, 0] },
+  clarity: { label: 'Clarity', gains: [1.5, 0.8, 1.2, 3.2, 2.2] },
+  vocals: { label: 'Vocals', gains: [-2, -1, 3, 4, 1] },
+  bass: { label: 'Bass boost', gains: [7, 4, 1, 0, 1] },
+  old: { label: 'Old recordings', gains: [2, 0, 2, -1, -3] }
+};
+const SOUND_AURORA_STYLES = {
+  original: { label: 'Aurora 1.0', note: 'Warm adaptive tone', intensity: 55, bass: 60, presence: 55, width: 55, detail: 40 },
+  adaptive: { label: 'Adaptive', note: 'Balanced detail and dynamics', intensity: 60, bass: 58, presence: 58, width: 60, detail: 50 },
+  reference: { label: 'Reference', note: 'Narrow, restrained tone', intensity: 25, bass: 50, presence: 50, width: 20, detail: 30 },
+  immersive: { label: 'Immersive', note: 'Wide stereo stage', intensity: 70, bass: 62, presence: 55, width: 90, detail: 45 },
+  studio: { label: 'Studio', note: 'Vocal presence without heavy bass', intensity: 55, bass: 35, presence: 80, width: 35, detail: 50 },
+  restore: { label: 'Restore', note: 'Lift quiet detail and air', intensity: 55, bass: 55, presence: 58, width: 50, detail: 85 },
+  impact: { label: 'Impact', note: 'Full low end and punch', intensity: 75, bass: 90, presence: 55, width: 45, detail: 40 },
+  custom: { label: 'Custom', note: 'Your own Aurora tuning' }
+};
+function newSoundSettings() {
+  return {
+    enabled: false, mode: 'classic', compareDry: false,
+    classic: { preset: 'clarity', strength: 100, bass: 0, clarity: 0, eq: [0, 0, 0, 0, 0] },
+    aurora: { style: 'adaptive', intensity: 60, bass: 58, presence: 58, width: 60, detail: 50, eq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+  };
+}
+function ensureSound() {
+  if (!S.sound || typeof S.sound !== 'object') {
+    const migrated = newSoundSettings();
+    if (Array.isArray(S.eq)) {
+      migrated.classic.eq = S.eq.slice(0, 5).map(v => clamp(v, -10, 10));
+      migrated.enabled = S.eq.some(v => Math.abs(+v || 0) > 0.001);
+    }
+    S.sound = migrated;
+  }
+  const d = S.sound, c = d.classic || {}, au = d.aurora || {};
+  d.mode = d.mode === 'aurora' ? 'aurora' : 'classic';
+  d.enabled = !!d.enabled;
+  d.compareDry = !!d.compareDry;
+  d.classic = {
+    preset: SOUND_CLASSIC_PRESETS[c.preset] ? c.preset : 'clarity',
+    strength: clamp(c.strength ?? 100, 0, 100),
+    bass: clamp(c.bass ?? 0, -100, 100),
+    clarity: clamp(c.clarity ?? 0, -100, 100),
+    eq: Array.from({ length: 5 }, (_, i) => clamp(c.eq?.[i] ?? 0, -10, 10))
+  };
+  d.aurora = {
+    style: SOUND_AURORA_STYLES[au.style] ? au.style : 'adaptive',
+    intensity: clamp(au.intensity ?? 60, 0, 100),
+    bass: clamp(au.bass ?? 58, 0, 100),
+    presence: clamp(au.presence ?? 58, 0, 100),
+    width: clamp(au.width ?? 60, 0, 100),
+    detail: clamp(au.detail ?? 50, 0, 100),
+    eq: Array.from({ length: 10 }, (_, i) => clamp(au.eq?.[i] ?? 0, -9, 9))
+  };
+  return d;
+}
+function classicGains() {
+  const d = ensureSound().classic, p = (SOUND_CLASSIC_PRESETS[d.preset] || SOUND_CLASSIC_PRESETS.flat).gains;
+  return p.map((g, i) => clamp(g * d.strength / 100 + (i < 2 ? d.bass * 0.04 : 0) + (i >= 3 ? d.clarity * 0.03 : 0) + d.eq[i], -12, 12));
+}
+function auroraGains() {
+  const d = ensureSound().aurora, scale = d.intensity / 55;
+  const low = (d.bass - 50) / 50 * 4.5 * scale, pres = (d.presence - 50) / 50 * 4 * scale, det = (d.detail - 40) / 60 * 4 * scale;
+  const tone = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < 4; i++) tone[i] += low * (1 - i * 0.18);
+  tone[6] += pres * 0.55; tone[7] += pres; tone[8] += det * 0.65; tone[9] += det;
+  return tone.map((v, i) => clamp(v + d.eq[i], -12, 12));
+}
+function auroraWidth(w) { return clamp(0.4 + clamp(w, 0, 100) * 0.012, 0.4, 1.6); }
+function soundSummary() {
+  const d = ensureSound();
+  if (!d.enabled) return 'Sound off';
+  if (d.compareDry) return 'Compare dry';
+  return d.mode === 'aurora'
+    ? 'Aurora · ' + SOUND_AURORA_STYLES[d.aurora.style].label
+    : 'Classic · ' + SOUND_CLASSIC_PRESETS[d.classic.preset].label;
+}
+function dspConfig() {
+  const d = ensureSound();
+  if (!d.enabled || d.compareDry) return { mode: 'off', preampDb: 0, bands: [] };
+  const aurora = d.mode === 'aurora', gains = aurora ? auroraGains() : classicGains(), centers = aurora ? SOUND_AURORA_BANDS : SOUND_CLASSIC_BANDS;
+  const bands = centers.map((hz, i) => ({ frequency: hz, q: aurora ? 1.4 : (i === 0 || i === 4 ? 0.8 : 1), gainDb: gains[i] }));
+  const maxGain = Math.max(0, ...gains);
+  return { mode: aurora ? 'aurora' : 'classic', preampDb: +(maxGain ? -maxGain * (aurora ? 0.7 : 1) - 0.2 : 0).toFixed(3), bands, width: aurora ? auroraWidth(d.aurora.width) : 1, intensity: aurora ? d.aurora.intensity : 0 };
+}
+let nativeDspTimer = 0;
+function scheduleNativeDsp() {
+  clearTimeout(nativeDspTimer);
+  nativeDspTimer = setTimeout(() => { if (isAM() && (native.signedIn || track()?.nativeLocal)) am('dsp', { dsp: dspConfig() }); }, 120);
+}
+
+// ---- Persistent Multi-Collection Disk Cache (Requirement #4) ----
+function diskCacheGet(key) {
+  return new Promise(resolve => {
+    const id = 'c' + (++requestId);
+    cachePending.set(id, resolve);
+    send('cacheGet:' + id + ':' + key);
+    setTimeout(() => { if (cachePending.delete(id)) resolve(null); }, 4000);
+  });
+}
+function diskCacheSet(key, obj) {
+  try { send('cacheSet:' + key + ':' + JSON.stringify(obj)); } catch {}
+}
+function isCacheFresh(ts, ttl = CACHE_TTL_MS) {
+  return !!ts && (Date.now() - ts) < ttl;
+}
+function restoreAppleCache(raw) {
+  try {
+    const cache = typeof raw === 'string' ? JSON.parse(raw || '') : raw;
+    if (!cache || !Array.isArray(cache.songs)) return false;
+    for (const t of cache.songs) if (t && t.id) db.set(t.id, t);
+    amSongs = cache.songs.map(t => t.id).filter(Boolean);
+    amLists = Array.isArray(cache.lists) ? cache.lists : [];
+    amAlbums = Array.isArray(cache.albums) ? cache.albums : [];
+    amArtists = Array.isArray(cache.artists) ? cache.artists : [];
+    amLibrarySyncedAt = Number(cache.syncedAt) || 0;
+    if (cache.storefront) { storefront = cache.storefront; accountInfo.storefront = cache.storefront; }
+    if (typeof cache.subscriptionActive === 'boolean') accountInfo.subscriptionActive = cache.subscriptionActive;
+    if (cache.playlistMeta && typeof cache.playlistMeta === 'object') {
+      for (const l of amLists) {
+        const pm = l && l.id ? cache.playlistMeta[l.id] : null;
+        if (pm) {
+          if (pm.count != null) l._count = pm.count;
+          if (pm.art) l._art = pm.art;
+          if (Array.isArray(pm.songIds)) l._songIds = pm.songIds;
+        }
+      }
+    }
+    return true;
+  } catch { return false; }
+}
+function saveAppleCache() {
+  try {
+    const playlistMeta = {};
+    for (const l of amLists) {
+      if (!l || !l.id) continue;
+      if (l._count != null || l._art || l._songIds) {
+        playlistMeta[l.id] = { count: l._count ?? null, art: l._art || '', songIds: l._songIds || null };
+      }
+    }
+    send('cacheAM:' + JSON.stringify({
+      version: 2,
+      syncedAt: amLibrarySyncedAt,
+      storefront: storefront || accountInfo.storefront || '',
+      subscriptionActive: accountInfo.subscriptionActive,
+      songs: amSongs.map(id => db.get(id)).filter(Boolean),
+      lists: amLists,
+      albums: amAlbums,
+      artists: amArtists,
+      playlistMeta
+    }));
+  } catch {}
+}
+
+// ---- Apple Music & Helper Bridge ----
+const am = (cmd, props = {}) => send('am:' + JSON.stringify({ cmd, ...props }));
+const isAM = () => { const t = track(); return !!t && (!!t.apple || !!t.nativeLocal); };
+const media = () => isAM() ? remote : a;
+function effectiveStorefront() {
+  return (S.preferredStorefront || storefront || accountInfo.storefront || 'us').toLowerCase();
+}
+function effectiveQuality() { return S.quality || 'lossless'; }
+function wantsBitPerfect(t) {
+  if (!S.bitPerfect) return false;
+  if (t?.nativeLocal || getDownloadedTrack(t)) return true;
+  return ['lossless', 'hires'].includes(effectiveQuality());
+}
+function volumeLocked() { return isAM() && remote.quality?.output?.bitPerfect === true; }
+function qualityTag(q, rate, bits, codec) {
+  const name = qualityNames[q] || q || codec || 'Audio', r = Number(rate) || 0, b = Number(bits) || 0;
+  if ((codec || '').toLowerCase() === 'alac' && r) {
+    return 'ALAC ' + b + '-bit / ' + (r / 1000).toFixed(r % 1000 ? 1 : 0) + ' kHz';
+  }
+  return name;
+}
+function getApple(path) {
+  return new Promise((resolve, reject) => {
+    const id = String(++requestId);
+    pending.set(id, { resolve, reject });
+    am('get', { path, id });
+    setTimeout(() => { if (pending.delete(id)) reject(Error('Apple Music request timed out.')); }, 38000);
+  });
+}
+async function pages(path, maxPages = 40) {
+  let data = [], seen = new Set(), sid = session, count = 0;
+  while (path && !seen.has(path) && count < maxPages) {
+    seen.add(path);
+    count++;
+    const r = await getApple(path);
+    if (sid !== session) throw Error('Session changed.');
+    if (Array.isArray(r.data)) data.push(...r.data);
+    path = r.next || '';
+  }
+  return data;
+}
+function normalizeAppleTrack(item, library = false) {
+  if (!item || !['library-songs', 'songs'].includes(item.type)) return null;
+  const x = item.attributes || {};
+  const catRel = item.relationships?.catalog?.data?.[0];
+  const cx = catRel?.attributes || {};
+  const cat = item.type === 'songs' ? item.id : (x.playParams?.catalogId || catRel?.id || '');
+  const id = 'am_' + item.id;
+  const existing = db.get(id);
+  const rawArt = x.artwork?.url || cx.artwork?.url || existing?.image || '';
+  let url = rawArt ? sizeAppleArtUrl(rawArt, 300) : '';
+  if (url && !/^https:\/\/[\w.-]+\.mzstatic\.com\//i.test(url)) url = '';
+  const artistRel = item.relationships?.artists?.data?.[0] || catRel?.relationships?.artists?.data?.[0];
+  const albumRel = item.relationships?.albums?.data?.[0] || catRel?.relationships?.albums?.data?.[0];
+  const row = {
+    id,
+    apple: true,
+    isLibrary: item.type === 'library-songs',
+    inLibrary: library || !!existing?.inLibrary,
+    song: cat || existing?.song || '',
+    title: x.name || cx.name || existing?.title || 'Untitled',
+    artist: x.artistName || cx.artistName || existing?.artist || 'Unknown artist',
+    album: x.albumName || cx.albumName || existing?.album || 'Unknown album',
+    artistId: artistRel?.id || existing?.artistId || '',
+    albumId: albumRel?.id || existing?.albumId || '',
+    trackNumber: Number(x.trackNumber || cx.trackNumber || existing?.trackNumber || 0),
+    discNumber: Number(x.discNumber || cx.discNumber || existing?.discNumber || 1),
+    explicit: (x.contentRating || cx.contentRating) === 'explicit',
+    audioTraits: x.audioTraits || cx.audioTraits || existing?.audioTraits || [],
+    seconds: ((x.durationInMillis || cx.durationInMillis || 0) / 1000) || existing?.seconds || 0,
+    image: url
+  };
+  db.set(id, row);
+  return row;
+}
+function importAM(rows, library = false) {
+  const ids = [];
+  for (const item of rows || []) {
+    const t = normalizeAppleTrack(item, library);
+    if (t) ids.push(t.id);
+  }
+  return ids;
+}
+function normalizeAppleAlbum(item, isLibrary = false) {
+  if (!item) return null;
+  const x = item.attributes || {};
+  const catRel = item.relationships?.catalog?.data?.[0];
+  const cx = catRel?.attributes || {};
+  const artistRel = item.relationships?.artists?.data?.[0] || catRel?.relationships?.artists?.data?.[0];
+  const rawArt = x.artwork?.url || cx.artwork?.url || '';
+  const url = rawArt && /^https:\/\/[\w.-]+\.mzstatic\.com\//i.test(rawArt) ? sizeAppleArtUrl(rawArt, 400) : '';
+  return {
+    id: item.id,
+    catalogId: isLibrary ? (catRel?.id || x.playParams?.catalogId || '') : item.id,
+    isLibrary: !!isLibrary,
+    title: x.name || cx.name || 'Untitled Album',
+    artist: x.artistName || cx.artistName || 'Unknown Artist',
+    artistId: artistRel?.id || '',
+    releaseDate: x.releaseDate || cx.releaseDate || '',
+    trackCount: Number(x.trackCount || cx.trackCount || 0),
+    genre: (x.genreNames && x.genreNames[0]) || (cx.genreNames && cx.genreNames[0]) || '',
+    recordLabel: x.recordLabel || cx.recordLabel || '',
+    copyright: x.copyright || cx.copyright || '',
+    notes: x.editorialNotes?.standard || x.editorialNotes?.short || cx.editorialNotes?.standard || cx.editorialNotes?.short || '',
+    audioTraits: x.audioTraits || cx.audioTraits || [],
+    isSingle: !!(x.isSingle || cx.isSingle),
+    image: url
+  };
+}
+function normalizeAppleArtist(item, isLibrary = false) {
+  if (!item) return null;
+  const x = item.attributes || {};
+  const catRel = item.relationships?.catalog?.data?.[0];
+  const cx = catRel?.attributes || {};
+  const rawArt = x.artwork?.url || cx.artwork?.url || '';
+  const url = rawArt && /^https:\/\/[\w.-]+\.mzstatic\.com\//i.test(rawArt) ? sizeAppleArtUrl(rawArt, 400) : '';
+  return {
+    id: isLibrary ? (catRel?.id || item.id) : item.id,
+    libraryId: isLibrary ? item.id : '',
+    isLibrary: !!isLibrary,
+    name: x.name || cx.name || 'Unknown Artist',
+    genres: x.genreNames || cx.genreNames || [],
+    bio: x.artistBio || cx.artistBio || x.editorialNotes?.standard || x.editorialNotes?.short || '',
+    origin: x.origin || cx.origin || '',
+    bornOrFormed: x.bornOrFormed || cx.bornOrFormed || '',
+    image: url
+  };
+}
+
+// ---- Sync Apple Music Library (Songs, Playlists, Albums, Artists) ----
+async function syncAM(silent = false) {
+  if (!connected) return;
+  if (syncingLibrary) return;
+  syncingLibrary = true;
+  const sid = ++session;
+  progress = 'Syncing library…';
+  updateSyncButton();
+  if (page === 'apple' && !silent) render();
+  try {
+    const [songs, lists, albumsRaw] = await Promise.all([
+      pages('/v1/me/library/songs?limit=100&include=catalog').catch(() => pages('/v1/me/library/songs?limit=100')),
+      pages('/v1/me/library/playlists?limit=100'),
+      pages('/v1/me/library/albums?limit=100&include=catalog').catch(() => pages('/v1/me/library/albums?limit=100').catch(() => []))
+    ]);
+    if (session !== sid) return;
+    for (const t of db.values()) if (t.apple) t.inLibrary = false;
+    amSongs = importAM(songs, true);
+    const oldCounts = new Map(amLists.map(l => [l.id, l._count]));
+    amLists = (lists || []).map(l => {
+      if (oldCounts.has(l.id)) l._count = oldCounts.get(l.id);
+      return l;
+    });
+    amAlbums = (albumsRaw || []).map(aItem => normalizeAppleAlbum(aItem, true)).filter(Boolean);
+    // Optional library artists fetch (non-fatal)
+    try {
+      const artistsRaw = await pages('/v1/me/library/artists?limit=100&include=catalog', 10);
+      if (session === sid) amArtists = (artistsRaw || []).map(ar => normalizeAppleArtist(ar, true)).filter(Boolean);
+    } catch {}
+    if (!storefront) {
+      try {
+        const sf = await getApple('/v1/me/storefront');
+        if (sf?.data?.[0]?.id) { storefront = sf.data[0].id.toLowerCase(); accountInfo.storefront = storefront; }
+      } catch {}
+    }
+    amLibrarySyncedAt = Date.now();
+    saveAppleCache();
+    progress = '';
+    if (!silent) note('Synced ' + amSongs.length + ' songs, ' + amAlbums.length + ' albums & ' + amLists.length + ' playlists');
+  } catch (e) {
+    if (sid === session) {
+      progress = 'Sync failed · try again';
+      if (!silent) note(e.message);
+    }
+  } finally {
+    syncingLibrary = false;
+    updateSyncButton();
+    if (sid === session) {
+      if (!current && S.idx >= 0 && db.has(S.queue[S.idx])) load(S.idx, false);
+      else { render(); player(); }
+    }
+  }
+}
+
+// ---- Cached Apple Playlist Loader (Requirement #4) ----
+async function openAMPlaylist(indexOrId, forceRefresh = false) {
+  let l = typeof indexOrId === 'number' ? amLists[indexOrId] : amLists.find(x => x.id === indexOrId);
+  if (!l && typeof indexOrId === 'object') l = indexOrId;
+  if (!l) return;
+  const plId = l.id;
+  const plName = l.attributes?.name || l.name || 'Playlist';
+  const plArt = l.attributes?.artwork?.url || l.image || '';
+  const plDesc = l.attributes?.description?.standard || l.description || '';
+  const isLibrary = plId.startsWith('p.');
+
+  // 1) Instant paint from memory or disk cache
+  let cached = amPlaylistCache.get(plId);
+  if (!cached) {
+    const disk = await diskCacheGet('pl_' + plId);
+    if (disk) {
+      try {
+        const parsed = JSON.parse(disk);
+        if (parsed && Array.isArray(parsed.tracks)) {
+          for (const t of parsed.tracks) if (t && t.id) db.set(t.id, t);
+          cached = parsed;
+          amPlaylistCache.set(plId, cached);
+        }
+      } catch {}
+    }
+  }
+
+  activeDetail = {
+    kind: 'amPlaylist',
+    id: plId,
+    isLibrary,
+    name: cached?.name || plName,
+    description: cached?.description || plDesc,
+    artwork: cached?.artwork || plArt,
+    ids: cached ? cached.tracks.map(t => t.id) : [],
+    syncedAt: cached?.syncedAt || 0,
+    loading: !cached,
+    syncing: forceRefresh
+  };
+  go('amPlaylist', plId);
+
+  const shouldFetch = forceRefresh || !cached || (connected && !isCacheFresh(cached.syncedAt));
+  if (!shouldFetch || !connected) return;
+
+  const isBg = !!cached && !forceRefresh;
+  activeDetail.syncing = true;
+  if (!isBg) render();
+  try {
+    const sf = effectiveStorefront();
+    let rows;
+    if (isLibrary) {
+      rows = await pages('/v1/me/library/playlists/' + encodeURIComponent(plId) + '/tracks?limit=100&include=catalog')
+        .catch(() => pages('/v1/me/library/playlists/' + encodeURIComponent(plId) + '/tracks?limit=100'));
+    } else {
+      rows = await pages('/v1/catalog/' + sf + '/playlists/' + encodeURIComponent(plId) + '/tracks?limit=100');
+    }
+    const ids = importAM(rows, false);
+    const trackObjs = ids.map(id => db.get(id)).filter(Boolean);
+    const artFinal = plArt || trackObjs.find(t => t.image)?.image || '';
+    const entry = {
+      id: plId, name: plName, description: plDesc, artwork: artFinal,
+      tracks: trackObjs, syncedAt: Date.now()
+    };
+    amPlaylistCache.set(plId, entry);
+    diskCacheSet('pl_' + plId, entry);
+    const listObj = amLists.find(x => x.id === plId);
+    if (listObj) {
+      listObj._count = trackObjs.length;
+      if (!listObj._art && artFinal) listObj._art = artFinal;
+      listObj._songIds = trackObjs.map(t => t.song).filter(Boolean);
+      saveAppleCache();
+    }
+    if (page === 'amPlaylist' && activeDetail && activeDetail.id === plId) {
+      activeDetail.ids = ids;
+      activeDetail.artwork = artFinal;
+      activeDetail.syncedAt = entry.syncedAt;
+      activeDetail.loading = false;
+      activeDetail.syncing = false;
+      render();
+    } else {
+      nav();
+    }
+    if (forceRefresh) note('Synced playlist · ' + trackObjs.length + ' songs');
+  } catch (e) {
+    if (page === 'amPlaylist' && activeDetail && activeDetail.id === plId) {
+      activeDetail.loading = false;
+      activeDetail.syncing = false;
+      render();
+    }
+    if (!isBg) note(e.message);
+  }
+}
+
+// ---- Takt-Style Album Detail View Loader (Requirement #7) ----
+async function openAlbumDetail(albumObjOrName, forceRefresh = false) {
+  let album = typeof albumObjOrName === 'string'
+    ? amAlbums.find(x => x.title.toLowerCase() === albumObjOrName.toLowerCase()) || { id: 'local:' + albumObjOrName, title: albumObjOrName, isLocalOnly: true }
+    : Object.assign({}, albumObjOrName);
+
+  const key = album.id || ('local:' + album.title);
+  // Gather matching local/library tracks immediately for instant offline paint
+  const localMatches = [...db.values()].filter(t =>
+    (album.id && t.albumId && t.albumId === album.id) ||
+    (t.album && album.title && t.album.toLowerCase() === album.title.toLowerCase() &&
+      (!album.artist || !t.artist || t.artist.toLowerCase().includes(album.artist.toLowerCase()) || album.artist.toLowerCase().includes(t.artist.toLowerCase())))
+  );
+  // Deduplicate local/downloaded vs apple
+  const dedupLocal = deduplicateTracks(localMatches);
+  if (!album.artist && dedupLocal[0]) album.artist = dedupLocal[0].artist;
+  if (!album.image && dedupLocal.find(t => t.image)) album.image = dedupLocal.find(t => t.image).image;
+
+  // Check memory / disk cache
+  let cached = amAlbumCache.get(key);
+  if (!cached && !album.isLocalOnly) {
+    const disk = await diskCacheGet('alb_' + key);
+    if (disk) {
+      try {
+        const parsed = JSON.parse(disk);
+        if (parsed && parsed.album) {
+          for (const t of (parsed.tracks || [])) if (t && t.id) db.set(t.id, t);
+          for (const t of (parsed.catalogTracks || [])) if (t && t.id) db.set(t.id, t);
+          cached = parsed;
+          amAlbumCache.set(key, cached);
+        }
+      } catch {}
+    }
+  }
+
+  activeDetail = {
+    kind: 'albumDetail',
+    id: key,
+    album: Object.assign({}, album, cached?.album || {}),
+    ids: cached?.tracks ? cached.tracks.map(t => t.id) : dedupLocal.map(t => t.id),
+    catalogIds: cached?.catalogTracks ? cached.catalogTracks.map(t => t.id) : null,
+    syncedAt: cached?.syncedAt || 0,
+    loading: !cached && !dedupLocal.length && !album.isLocalOnly,
+    syncing: forceRefresh,
+    loadingFull: false
+  };
+  go('albumDetail', key);
+
+  if (album.isLocalOnly || !connected) return;
+  const shouldFetch = forceRefresh || !cached || !isCacheFresh(cached.syncedAt);
+  if (!shouldFetch) return;
+
+  activeDetail.syncing = true;
+  if (!cached) render();
+  try {
+    const sf = effectiveStorefront();
+    const isLib = album.isLibrary || String(album.id).startsWith('l.');
+    let resp;
+    if (isLib) {
+      resp = await getApple('/v1/me/library/albums/' + encodeURIComponent(album.id) + '?include=tracks,catalog,artists')
+        .catch(() => getApple('/v1/me/library/albums/' + encodeURIComponent(album.id) + '?include=tracks'));
+    } else {
+      resp = await getApple('/v1/catalog/' + sf + '/albums/' + encodeURIComponent(album.id) + '?include=artists');
+    }
+    const res = resp?.data?.[0];
+    if (!res) throw Error('Album not found.');
+    const normAlbum = normalizeAppleAlbum(res, isLib);
+    let trackItems = res.relationships?.tracks?.data || [];
+    let nextPath = res.relationships?.tracks?.next || '';
+    if (nextPath) {
+      const more = await pages(nextPath, 15);
+      trackItems = trackItems.concat(more);
+    }
+    const ids = importAM(trackItems, isLib);
+    const tracksObjs = ids.map(id => db.get(id)).filter(Boolean);
+    tracksObjs.forEach(t => {
+      if (!t.albumId) t.albumId = normAlbum.id;
+      if (!t.artistId && normAlbum.artistId) t.artistId = normAlbum.artistId;
+      if (!t.image && normAlbum.image) t.image = normAlbum.image;
+    });
+    const entry = {
+      album: normAlbum,
+      tracks: tracksObjs,
+      catalogTracks: cached?.catalogTracks || null,
+      syncedAt: Date.now()
+    };
+    amAlbumCache.set(key, entry);
+    diskCacheSet('alb_' + key, entry);
+    if (page === 'albumDetail' && activeDetail && activeDetail.id === key) {
+      activeDetail.album = normAlbum;
+      activeDetail.ids = ids;
+      activeDetail.syncedAt = entry.syncedAt;
+      activeDetail.loading = false;
+      activeDetail.syncing = false;
+      render();
+    }
+  } catch (e) {
+    if (page === 'albumDetail' && activeDetail && activeDetail.id === key) {
+      activeDetail.loading = false;
+      activeDetail.syncing = false;
+      render();
+    }
+    if (!cached && !dedupLocal.length) note(e.message);
+  }
+}
+
+async function loadFullCatalogAlbum() {
+  if (!activeDetail || activeDetail.kind !== 'albumDetail' || !connected || activeDetail.loadingFull) return;
+  const alb = activeDetail.album;
+  activeDetail.loadingFull = true;
+  render();
+  try {
+    const sf = effectiveStorefront();
+    let catId = alb.catalogId;
+    if (!catId) {
+      // Resolve via a track's catalog album relationship or catalog search
+      const firstWithSong = activeDetail.ids.map(id => db.get(id)).find(t => t && t.song);
+      if (firstWithSong) {
+        const r = await getApple('/v1/catalog/' + sf + '/songs/' + encodeURIComponent(firstWithSong.song) + '/albums?limit=1').catch(() => null);
+        catId = r?.data?.[0]?.id || '';
+      }
+      if (!catId) {
+        const sr = await getApple('/v1/catalog/' + sf + '/search?types=albums&limit=5&term=' + encodeURIComponent((alb.artist || '') + ' ' + alb.title));
+        catId = sr?.results?.albums?.data?.[0]?.id || '';
+      }
+    }
+    if (!catId) throw Error('Could not find complete album in Apple Music catalog.');
+    const resp = await getApple('/v1/catalog/' + sf + '/albums/' + encodeURIComponent(catId) + '?include=artists');
+    const res = resp?.data?.[0];
+    if (!res) throw Error('Complete album unavailable in your storefront.');
+    const fullAlbum = normalizeAppleAlbum(res, false);
+    let trackItems = res.relationships?.tracks?.data || [];
+    if (res.relationships?.tracks?.next) trackItems = trackItems.concat(await pages(res.relationships.tracks.next, 15));
+    const catIds = importAM(trackItems, false);
+    const catTracks = catIds.map(id => db.get(id)).filter(Boolean);
+    const cached = amAlbumCache.get(activeDetail.id) || { album: alb, tracks: activeDetail.ids.map(id => db.get(id)).filter(Boolean), syncedAt: Date.now() };
+    cached.album = Object.assign({}, cached.album, {
+      catalogId: catId,
+      recordLabel: cached.album.recordLabel || fullAlbum.recordLabel,
+      copyright: cached.album.copyright || fullAlbum.copyright,
+      notes: cached.album.notes || fullAlbum.notes,
+      audioTraits: cached.album.audioTraits?.length ? cached.album.audioTraits : fullAlbum.audioTraits,
+      artistId: cached.album.artistId || fullAlbum.artistId
+    });
+    cached.catalogTracks = catTracks;
+    amAlbumCache.set(activeDetail.id, cached);
+    diskCacheSet('alb_' + activeDetail.id, cached);
+    activeDetail.album = cached.album;
+    activeDetail.catalogIds = catIds;
+    activeDetail.loadingFull = false;
+    render();
+    note('Loaded complete album · ' + catTracks.length + ' tracks');
+  } catch (e) {
+    if (activeDetail && activeDetail.kind === 'albumDetail') { activeDetail.loadingFull = false; render(); }
+    note(e.message);
+  }
+}
+
+async function openAlbumForTrack(t) {
+  if (!t) return;
+  if (typeof closeNowPlaying === 'function') closeNowPlaying();
+  if (t.albumId) {
+    const existing = amAlbums.find(x => x.id === t.albumId || x.catalogId === t.albumId);
+    if (existing) return openAlbumDetail(existing);
+    return openAlbumDetail({ id: t.albumId, title: t.album, artist: t.artist, image: t.image || '', isLibrary: String(t.albumId).startsWith('l.') });
+  }
+  const byTitle = amAlbums.find(x => x.title.toLowerCase() === (t.album || '').toLowerCase());
+  if (byTitle) return openAlbumDetail(byTitle);
+  if (connected && t.song) {
+    note('Opening album…');
+    try {
+      const sf = effectiveStorefront();
+      const r = await getApple('/v1/catalog/' + sf + '/songs/' + encodeURIComponent(t.song) + '/albums?limit=1');
+      if (r?.data?.[0]) return openAlbumDetail(normalizeAppleAlbum(r.data[0], false));
+    } catch {}
+  }
+  openAlbumDetail({ id: 'local:' + (t.album || 'Unknown album'), title: t.album || 'Unknown album', artist: t.artist || '', image: t.image || '', isLocalOnly: true });
+}
+
+// ---- Takt-Style Artist Detail View Loader (Requirement #7) ----
+async function openArtistDetail(artistObjOrName, forceRefresh = false) {
+  if (typeof closeNowPlaying === 'function') closeNowPlaying();
+  let artist = typeof artistObjOrName === 'string'
+    ? amArtists.find(x => x.name.toLowerCase() === artistObjOrName.toLowerCase()) || { id: '', name: artistObjOrName }
+    : Object.assign({}, artistObjOrName);
+  const artistName = artist.name || 'Unknown Artist';
+  const key = artist.id || ('name:' + artistName.toLowerCase());
+
+  // Instant library tracks & albums by this artist (works 100% offline!)
+  const localSongs = deduplicateTracks([...db.values()].filter(t =>
+    t.artist && t.artist.toLowerCase().includes(artistName.toLowerCase())
+  ));
+  const localAlbumMap = new Map();
+  for (const t of localSongs) {
+    if (!t.album) continue;
+    const k = t.album.toLowerCase();
+    if (!localAlbumMap.has(k)) {
+      const libAlb = amAlbums.find(aItem => aItem.title.toLowerCase() === k);
+      localAlbumMap.set(k, libAlb || { id: t.albumId || ('local:' + t.album), title: t.album, artist: t.artist, image: t.image || '', isLocalOnly: !t.albumId });
+    }
+  }
+
+  let cached = amArtistCache.get(key) || amArtistCache.get('name:' + artistName.toLowerCase());
+  if (!cached) {
+    const disk = await diskCacheGet('art_' + key);
+    if (disk) {
+      try {
+        const parsed = JSON.parse(disk);
+        if (parsed && parsed.artist) {
+          for (const t of (parsed.topSongs || [])) if (t && t.id) db.set(t.id, t);
+          cached = parsed;
+          amArtistCache.set(key, cached);
+        }
+      } catch {}
+    }
+  }
+
+  activeDetail = {
+    kind: 'artistDetail',
+    id: cached?.artist?.id || key,
+    artist: Object.assign({ name: artistName, image: localSongs.find(t => t.image)?.image || '', genres: [], bio: '', origin: '', bornOrFormed: '' }, artist, cached?.artist || {}),
+    topSongIds: cached?.topSongs ? cached.topSongs.map(t => t.id) : [],
+    albums: cached?.albums?.length ? cached.albums : [...localAlbumMap.values()],
+    localSongIds: localSongs.map(t => t.id),
+    showAllTop: false,
+    showAllSongs: false,
+    allSongIds: [],
+    allSongsOffset: 0,
+    allSongsHasMore: true,
+    allSongsLoading: false,
+    bioExpanded: false,
+    syncedAt: cached?.syncedAt || 0,
+    loading: !cached && !localSongs.length && connected,
+    syncing: forceRefresh
+  };
+  go('artistDetail', activeDetail.id);
+
+  if (!connected) return;
+  const shouldFetch = forceRefresh || !cached || !isCacheFresh(cached.syncedAt);
+  if (!shouldFetch) return;
+
+  activeDetail.syncing = true;
+  if (!cached) render();
+  try {
+    const sf = effectiveStorefront();
+    let catalogId = (artist.id && /^\d+$/.test(String(artist.id))) ? String(artist.id) : '';
+    if (!catalogId) {
+      // Try resolving via a track's song->artists or catalog search
+      const songTrack = localSongs.find(t => t.song);
+      if (songTrack) {
+        const sr = await getApple('/v1/catalog/' + sf + '/songs/' + encodeURIComponent(songTrack.song) + '/artists?limit=5').catch(() => null);
+        const hit = (sr?.data || []).find(ar => (ar.attributes?.name || '').toLowerCase() === artistName.toLowerCase()) || sr?.data?.[0];
+        if (hit?.id) catalogId = hit.id;
+      }
+      if (!catalogId) {
+        const sr = await getApple('/v1/catalog/' + sf + '/search?types=artists&limit=5&term=' + encodeURIComponent(artistName));
+        const hit = (sr?.results?.artists?.data || []).find(ar => (ar.attributes?.name || '').toLowerCase() === artistName.toLowerCase()) || sr?.results?.artists?.data?.[0];
+        if (hit?.id) catalogId = hit.id;
+      }
+    }
+    if (!catalogId) {
+      if (page === 'artistDetail' && activeDetail) { activeDetail.loading = false; activeDetail.syncing = false; render(); }
+      return;
+    }
+
+    const [artResp, topResp] = await Promise.all([
+      getApple('/v1/catalog/' + sf + '/artists/' + encodeURIComponent(catalogId) + '?include=albums&extend=artistBio,bornOrFormed,origin')
+        .catch(() => getApple('/v1/catalog/' + sf + '/artists/' + encodeURIComponent(catalogId) + '?include=albums')),
+      getApple('/v1/catalog/' + sf + '/artists/' + encodeURIComponent(catalogId) + '/view/top-songs?limit=25').catch(() => ({ data: [] }))
+    ]);
+    const artRes = artResp?.data?.[0];
+    const normArtist = artRes ? normalizeAppleArtist(artRes, false) : Object.assign({}, activeDetail.artist, { id: catalogId });
+    const topIds = importAM(topResp?.data || [], false);
+    const topObjs = topIds.map(id => db.get(id)).filter(Boolean);
+    const albumsList = (artRes?.relationships?.albums?.data || []).map(x => normalizeAppleAlbum(x, false)).filter(Boolean);
+    // Sort albums newest first
+    albumsList.sort((x, y) => String(y.releaseDate || '').localeCompare(String(x.releaseDate || '')));
+
+    const entry = {
+      artist: normArtist,
+      topSongs: topObjs,
+      albums: albumsList,
+      syncedAt: Date.now()
+    };
+    amArtistCache.set(catalogId, entry);
+    amArtistCache.set('name:' + normArtist.name.toLowerCase(), entry);
+    diskCacheSet('art_' + catalogId, entry);
+    diskCacheSet('art_name:' + normArtist.name.toLowerCase(), entry);
+
+    if (page === 'artistDetail' && activeDetail && (activeDetail.id === key || activeDetail.id === catalogId || activeDetail.artist.name.toLowerCase() === normArtist.name.toLowerCase())) {
+      activeDetail.id = catalogId;
+      activeDetail.artist = normArtist;
+      activeDetail.topSongIds = topIds;
+      activeDetail.albums = albumsList.length ? albumsList : activeDetail.albums;
+      activeDetail.syncedAt = entry.syncedAt;
+      activeDetail.loading = false;
+      activeDetail.syncing = false;
+      render();
+    }
+  } catch (e) {
+    if (page === 'artistDetail' && activeDetail) { activeDetail.loading = false; activeDetail.syncing = false; render(); }
+  }
+}
+
+async function loadArtistAllSongs(reset = false) {
+  if (!activeDetail || activeDetail.kind !== 'artistDetail' || !connected || activeDetail.allSongsLoading) return;
+  const id = activeDetail.artist?.id;
+  if (!id || !/^\d+$/.test(String(id))) return;
+  activeDetail.showAllSongs = true;
+  if (reset) { activeDetail.allSongIds = []; activeDetail.allSongsOffset = 0; activeDetail.allSongsHasMore = true; }
+  activeDetail.allSongsLoading = true;
+  render();
+  try {
+    const sf = effectiveStorefront();
+    const r = await getApple('/v1/catalog/' + sf + '/artists/' + encodeURIComponent(id) + '/songs?limit=100&offset=' + activeDetail.allSongsOffset);
+    const ids = importAM(r?.data || [], false);
+    activeDetail.allSongIds = activeDetail.allSongIds.concat(ids);
+    activeDetail.allSongsOffset += (r?.data?.length || 0);
+    activeDetail.allSongsHasMore = !!r?.next;
+  } catch (e) {
+    note(e.message);
+  } finally {
+    if (activeDetail && activeDetail.kind === 'artistDetail') { activeDetail.allSongsLoading = false; render(); }
+  }
+}
+
+async function openArtistForTrack(t) {
+  if (!t || !t.artist || t.artist.toLowerCase() === 'unknown artist') return;
+  if (t.artistId) return openArtistDetail({ id: t.artistId, name: t.artist });
+  return openArtistDetail(t.artist);
+}
+
+// ---- Multi-Section Apple Music Search (Songs, Albums, Artists, Playlists) ----
+async function searchAM(q) {
+  const term = String(q || '').trim();
+  if (!term) return;
+  if (!connected) { note('Connect Apple Music in Settings or Apple Music page to search the catalog.'); go('apple'); return; }
+  searchState = { query: term, songs: [], albums: [], artists: [], playlists: [], loading: true };
+  go('amsearch', term);
+  try {
+    const sf = effectiveStorefront();
+    const r = await getApple('/v1/catalog/' + sf + '/search?types=songs,albums,artists,playlists&limit=15&term=' + encodeURIComponent(term));
+    const res = r?.results || {};
+    searchState = {
+      query: term,
+      songs: importAM(res.songs?.data || [], false),
+      albums: (res.albums?.data || []).map(x => normalizeAppleAlbum(x, false)).filter(Boolean),
+      artists: (res.artists?.data || []).map(x => normalizeAppleArtist(x, false)).filter(Boolean),
+      playlists: (res.playlists?.data || []),
+      loading: false
+    };
+    if (page === 'amsearch') render();
+  } catch (e) {
+    searchState.loading = false;
+    if (page === 'amsearch') render();
+    note(e.message);
+  }
+}
+
+// ---- Synced Lyrics Fetcher (Apple TTML + LRCLIB + Local .lrc + Disk Cache) ----
+function parseLocalLyrics(text) {
+  if (!text) return null;
+  const lines = [];
+  const regex = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+  for (const raw of text.split(/\r?\n/)) {
+    const matches = [...raw.matchAll(regex)];
+    if (!matches.length) continue;
+    const clean = raw.replace(regex, '').trim();
+    if (!clean) continue;
+    for (const m of matches) {
+      const min = +m[1], sec = +m[2], frac = m[3] || '';
+      const ms = frac.length === 1 ? +frac * 100 : frac.length === 2 ? +frac * 10 : frac.length >= 3 ? +frac.slice(0, 3) : 0;
+      lines.push({ startMs: min * 60000 + sec * 1000 + ms, endMs: -1, text: clean });
+    }
+  }
+  if (lines.length) {
+    lines.sort((x, y) => x.startMs - y.startMs);
+    return { lines, isSynced: true, source: 'Local LRC' };
+  }
+  const plain = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean).map(s => ({ startMs: -1, endMs: -1, text: s }));
+  return plain.length ? { lines: plain, isSynced: false, source: 'Embedded tags' } : null;
+}
+function fetchLyricsForTrack(t) {
+  return new Promise(resolve => {
+    if (!t) return resolve(null);
+    const key = t.song || t.id;
+    if (lyricsCache.has(key)) return resolve(lyricsCache.get(key));
+    if (t.lyrics) {
+      const local = parseLocalLyrics(t.lyrics);
+      if (local) { lyricsCache.set(key, local); return resolve(local); }
+    }
+    const id = 'lyr' + (++requestId);
+    lyricsPending.set(id, data => {
+      if (data && Array.isArray(data.lines) && data.lines.length) {
+        lyricsCache.set(key, data);
+        resolve(data);
+      } else {
+        resolve(null);
+      }
+    });
+    am('lyrics', {
+      id,
+      trackKey: key,
+      song: t.song || '',
+      storefront: effectiveStorefront(),
+      title: t.title || '',
+      artist: t.artist || '',
+      album: t.album || '',
+      seconds: t.seconds || 0
+    });
+    setTimeout(() => { if (lyricsPending.delete(id)) resolve(null); }, 18000);
+  });
+}
+
+// ---- Download Actions ----
+async function resolveCatalog(t) {
+  if (!t) return '';
+  if (t.song) return t.song;
+  if (t.id.startsWith('am_i.') && connected) {
+    try {
+      const r = await getApple('/v1/me/library/songs/' + encodeURIComponent(t.id.slice(3)) + '?include=catalog');
+      const row = r.data?.[0];
+      t.song = row?.relationships?.catalog?.data?.[0]?.id || row?.attributes?.playParams?.catalogId || '';
+    } catch {}
+  }
+  return t.song || '';
+}
+async function downloadSong(id, quality = S.downloadQuality || 'lossless') {
+  const t = db.get(id);
+  if (!t) return;
+  if (!native.available) { note('VelluneHelper.exe is missing from the app folder.'); return; }
+  if (!native.signedIn) { note('Sign in to Native FairPlay to download lossless music.'); nativeSignIn(); return; }
+  if (quality !== 'lossless' && quality !== 'hires') quality = 'lossless';
+  const song = await resolveCatalog(t);
+  if (!song) { note('No Apple catalog match is available for this track.'); return; }
+  if (downloadedBySong.has(String(song))) { note(t.title + ' is already downloaded.'); return; }
+  if (downloads[song]?.state === 'downloading' || downloads[song]?.state === 'queued') return note('Already downloading ' + t.title);
+  downloads[song] = Object.assign(downloads[song] || {}, { state: 'queued', id: song, title: t.title, quality });
+  am('nativeDownload', {
+    song: String(song), quality,
+    meta: { title: t.title, artist: t.artist, album: t.album, seconds: t.seconds, image: t.image || '', artistId: t.artistId || '', albumId: t.albumId || '' }
+  });
+  render();
+}
+async function downloadCollection(rows, label = 'tracks') {
+  if (!native.available) { note('VelluneHelper.exe is missing from the app folder.'); return; }
+  if (!native.signedIn) { note('Sign in to Native FairPlay to download lossless music.'); nativeSignIn(); return; }
+  const q = S.downloadQuality || 'lossless';
+  const missing = (rows || []).filter(t => t && t.apple && getTrackDownloadState(t).state === 'none');
+  if (!missing.length) { note('All ' + label + ' are already downloaded.'); return; }
+  note('Queueing ' + missing.length + ' ' + label + ' for ' + (qualityNames[q] || q) + ' download…');
+  for (const t of missing) {
+    await downloadSong(t.id, q);
+  }
+}
+function deduplicateTracks(rows) {
+  const dlSongs = new Set([...db.values()].filter(t => t.nativeLocal && t.song).map(t => String(t.song)));
+  const out = [], seen = new Set();
+  for (const t of rows) {
+    if (!t) continue;
+    if (t.apple && t.song && dlSongs.has(String(t.song))) continue;
+    const key = t.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(t);
+  }
+  return out;
+}
+
+// ---- Native FairPlay Auth Modals ----
+function setupAM() { am('connect'); }
+function nativeSignIn(error = '') {
+  modal('Native FairPlay sign-in',
+    '<p>Sign in with your Apple ID to enable on-device FairPlay ALAC playback and offline downloads. Two-factor authentication is supported; your password is never stored.</p>' +
+    (error ? '<p style="color:#ff9e92">' + esc(error) + '</p>' : '') +
+    '<form id="nativeSignInForm">' +
+    '<input id="appleId" type="email" required autocomplete="username" placeholder="Apple ID (email)">' +
+    '<input id="applePassword" type="password" required autocomplete="current-password" placeholder="Apple ID password">' +
+    '<div class="line"><button class="primary">Continue</button><button type="button" class="secondary" onclick="$(\'modal\').close()">Cancel</button></div>' +
+    '</form>', 'nativeSignIn');
+  $('nativeSignInForm').onsubmit = e => {
+    e.preventDefault();
+    const u = $('appleId').value.trim(), p = $('applePassword').value;
+    $('applePassword').value = '';
+    if (!u || !p) return;
+    $('modal').close();
+    note('Contacting Apple…');
+    am('nativeLogin', { username: u, password: p });
+  };
+  $('appleId').focus();
+}
+function nativeCode(resent = false) {
+  modal('Two-factor authentication',
+    '<p>' + (resent ? 'A new verification code was requested. ' : '') + 'Enter the 6-digit code sent to your trusted Apple devices.</p>' +
+    '<form id="nativeCodeForm">' +
+    '<input id="appleCode" required inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="6-digit code">' +
+    '<div class="line"><button class="primary">Verify</button><button type="button" class="secondary" onclick="am(\'nativeLoginResend\')">Resend code</button><button type="button" onclick="nativeLoginCancel()">Cancel</button></div>' +
+    '</form>', 'nativeCode');
+  $('nativeCodeForm').onsubmit = e => {
+    e.preventDefault();
+    const code = $('appleCode').value.trim();
+    if (!code) return;
+    $('modal').close();
+    note('Verifying with Apple…');
+    am('nativeLoginCode', { code });
+  };
+  $('appleCode').focus();
+}
+function nativeLoginCancel() { $('modal').close(); am('nativeLoginCancel'); }
+function nativeLogout() {
+  if (Object.values(downloads).some(d => d.state === 'downloading' || d.state === 'queued')) {
+    note('Wait for downloads to finish before signing out.'); return;
+  }
+  if (isAM()) { serial++; am('stop'); }
+  native.signedIn = false; native.name = ''; native.region = '';
+  am('nativeLogout');
+  render(); player();
+}
+
+// ---- Quality Inspector Modal (Takt-Style Signal Path Cards) ----
+function qualityBadgeShort() {
+  const t = track();
+  if (!t) return '';
+  const q = remote.quality;
+  if (q && q.path) {
+    const src = q.source || {};
+    if ((src.codec || '').toLowerCase() === 'alac' && src.sampleRate) {
+      return 'ALAC ' + (src.bitDepth || 16) + '-bit / ' + (src.sampleRate / 1000).toFixed(src.sampleRate % 1000 ? 1 : 0) + ' kHz';
+    }
+    return qualityNames[q.path.quality] || q.path.quality || 'Native';
+  }
+  const dl = getDownloadedTrack(t);
+  if (dl) return formatDownloadQualityTag(dl);
+  if (t.apple) return qualityNames[effectiveQuality()] || 'Apple Music';
+  return 'Local Audio';
+}
+function openQualityInspector() {
+  const t = track();
+  const q = remote.quality;
+  const p = q?.path || null, src = q?.source || {}, out = q?.output || {};
+  const dl = getDownloadedTrack(t);
+  let html = '';
+
+  html += '<div class="q-card"><div class="q-card-title">Playback stream</div>';
+  if (p) {
+    html += '<div class="kv-row"><span>Format</span><span>' + esc(qualityTag(p.quality, src.sampleRate, src.bitDepth, src.codec)) + '</span></div>';
+    if (src.sampleRate) html += '<div class="kv-row"><span>Sample rate</span><span>' + (src.sampleRate / 1000).toFixed(src.sampleRate % 1000 ? 1 : 0) + ' kHz</span></div>';
+    if (src.bitDepth) html += '<div class="kv-row"><span>Bit depth</span><span>' + src.bitDepth + '-bit</span></div>';
+    if (p.requestedQuality && p.requestedQuality !== p.quality) {
+      html += '<div class="kv-row"><span>Requested</span><span>' + esc(qualityNames[p.requestedQuality] || p.requestedQuality) + '</span></div>';
+    }
+  } else if (dl) {
+    html += '<div class="kv-row"><span>Offline file</span><span>' + esc(formatDownloadQualityTag(dl)) + '</span></div>';
+    if (dl.bytes) html += '<div class="kv-row"><span>File size</span><span>' + esc(formatBytes(dl.bytes)) + '</span></div>';
+  } else if (t) {
+    html += '<div class="kv-row"><span>Source</span><span>' + (t.apple ? 'Apple Music (' + esc(qualityNames[effectiveQuality()]) + ')' : 'Local library file') + '</span></div>';
+  } else {
+    html += '<p class="muted">Play a song to inspect the active signal path.</p>';
+  }
+  html += '</div>';
+
+  html += '<div class="q-card"><div class="q-card-title">Output &amp; DSP</div>';
+  if (out && out.format) {
+    html += '<div class="kv-row"><span>Audio engine</span><span>' + esc((out.backend || 'WASAPI') + (out.exclusive ? ' · Exclusive' : ' · Shared')) + '</span></div>';
+    html += '<div class="kv-row"><span>Output format</span><span>' + esc(out.format + ' · ' + (out.sampleRate || out.hardwareRate || 0) + ' Hz') + '</span></div>';
+    html += '<div class="kv-row"><span>Bit-perfect</span><span>' + (out.bitPerfect ? 'Active (100% digital volume)' : 'No' + (p?.resampled ? ' · Resampled' : '')) + '</span></div>';
+  } else {
+    html += '<div class="kv-row"><span>Output</span><span>' + (t?.apple || t?.nativeLocal ? 'Native WASAPI' : 'Web Audio (Shared)') + '</span></div>';
+  }
+  html += '<div class="kv-row"><span>Sound engine</span><span>' + esc(out?.bitPerfect ? 'Bypassed (Bit-perfect)' : soundSummary()) + '</span></div>';
+  html += '</div>';
+
+  html += '<div class="line" style="margin-top:12px">' +
+    btn('eq', 'Open Audio & Sound Settings', "$('modal').close();if(typeof closeNowPlaying==='function')closeNowPlaying();openSettings('audio')", 'primary', 'Audio & Sound Settings') +
+    '<div class="spacer"></div><button class="secondary" onclick="$(\'modal\').close()">Close</button></div>';
+  modal('Audio Quality & Signal Path', html, 'qualityInspector');
+}
+
+// ---- Takt-Style Settings Screen (Requirement #1) ----
+function openSettings(tab = settingsTab) {
+  settingsTab = tab || 'account';
+  if (settingsTab === 'storage') send('cacheStats');
+  if (settingsTab === 'audio' && native.signedIn && nativeDevices === null) am('nativeDevices');
+  if (settingsTab === 'account' && configured && !accountInfo.checking && accountInfo.subscriptionActive === null) {
+    accountInfo.checking = true;
+    am('accountInfo');
+  }
+  go('settings');
+}
+function soundRange(section, key, label, value, min, max, unit = '') {
+  return '<div class="soundSlider"><div class="line"><span>' + esc(label) + '</span><div class="spacer"></div><output>' + esc(Math.round(value) + unit) + '</output></div>' +
+    '<input type="range" aria-label="' + esc(label) + '" min="' + min + '" max="' + max + '" value="' + value + '" data-unit="' + esc(unit) + '" ' +
+    'style="--pct:' + ((value - min) / (max - min) * 100) + '%" oninput="setSoundValue(\'' + section + '\',\'' + key + '\',this.value,this)" onchange="save();player()"></div>';
+}
+function soundBandRange(section, index, label, value, min, max) {
+  return '<div class="soundSlider"><div class="line"><span>' + esc(label) + '</span><div class="spacer"></div><output>' + esc(Math.round(value) + ' dB') + '</output></div>' +
+    '<input type="range" aria-label="' + esc(label) + '" min="' + min + '" max="' + max + '" value="' + value + '" data-unit=" dB" ' +
+    'style="--pct:' + ((value - min) / (max - min) * 100) + '%" oninput="setSoundBand(\'' + section + '\',' + index + ',this.value,this)" onchange="save();player()"></div>';
+}
+function setSoundMode(mode) { const d = ensureSound(); d.mode = mode === 'aurora' ? 'aurora' : 'classic'; d.enabled = true; save(); applySound(); if (page === 'settings') render(); player(); }
+function toggleSound() { const d = ensureSound(); d.enabled = !d.enabled; save(); applySound(); if (page === 'settings') render(); player(); }
+function toggleCompareDry() { const d = ensureSound(); d.compareDry = !d.compareDry; save(); applySound(); if (page === 'settings') render(); player(); }
+function setClassicPreset(preset) { const d = ensureSound(); if (!SOUND_CLASSIC_PRESETS[preset]) return; d.mode = 'classic'; d.classic.preset = preset; d.enabled = true; save(); applySound(); if (page === 'settings') render(); player(); }
+function setAuroraStyle(style) {
+  const d = ensureSound(); if (!SOUND_AURORA_STYLES[style]) return;
+  d.mode = 'aurora'; d.aurora.style = style;
+  if (style !== 'custom') {
+    const s = SOUND_AURORA_STYLES[style];
+    Object.assign(d.aurora, { intensity: s.intensity, bass: s.bass, presence: s.presence, width: s.width, detail: s.detail });
+  }
+  d.enabled = true; save(); applySound(); if (page === 'settings') render(); player();
+}
+function setSoundValue(section, key, value, input) {
+  const d = ensureSound(), min = +input.min, max = +input.max;
+  d[section][key] = clamp(value, min, max);
+  if (section === 'aurora') d.aurora.style = 'custom';
+  d.enabled = true;
+  const out = input.closest('.soundSlider')?.querySelector('output');
+  if (out) out.textContent = Math.round(+value) + (input.dataset.unit || '');
+  input.style.setProperty('--pct', ((+value - min) / (max - min) * 100) + '%');
+  applySound(); player();
+}
+function setSoundBand(section, index, value, input) {
+  const d = ensureSound(), min = +input.min, max = +input.max;
+  d[section].eq[index] = clamp(value, min, max);
+  if (section === 'aurora') d.aurora.style = 'custom';
+  d.enabled = true;
+  const out = input.closest('.soundSlider')?.querySelector('output');
+  if (out) out.textContent = Math.round(+value) + ' dB';
+  input.style.setProperty('--pct', ((+value - min) / (max - min) * 100) + '%');
+  applySound(); player();
+}
+function chooseQuality(q) {
+  if ((q === 'lossless' || q === 'hires') && !native.signedIn) { note('Sign in to Native FairPlay for lossless playback.'); nativeSignIn(); return; }
+  S.quality = q; save(); if (page === 'settings') render(); player();
+}
+function chooseDownloadQuality(q) {
+  if (!native.signedIn) { note('Sign in to Native FairPlay for lossless downloads.'); nativeSignIn(); return; }
+  S.downloadQuality = q; save(); if (page === 'settings') render();
+}
+function setNativeDevice(id) { S.device = id || ''; save(); if (page === 'settings') render(); }
+function toggleBitPerfect() { S.bitPerfect = !S.bitPerfect; save(); if (page === 'settings') render(); player(); }
+function setUiOption(key, val) {
+  ensureUiSettings();
+  S.ui[key] = val;
+  document.documentElement.dataset.accent = S.ui.accent || 'coral';
+  save();
+  if (typeof refreshMeshPreferences === 'function') refreshMeshPreferences();
+  if (page === 'settings') render();
+  player();
+}
+function toggleDownloadBadge() { S.showDownloadQualityBadge = !S.showDownloadQualityBadge; save(); render(); }
+
+function renderSettingsHtml() {
+  ensureUiSettings();
+  const d = ensureSound();
+  const cats = [
+    ['account', 'artist', 'Account & Region', (connected ? 'Signed in · ' + effectiveStorefront().toUpperCase() : 'Not signed in') + (native.signedIn ? ' · FairPlay' : '')],
+    ['audio', 'eq', 'Audio & Sound Quality', (qualityNames[effectiveQuality()] || 'Lossless') + ' · ' + soundSummary()],
+    ['storage', 'folder', 'Downloads & Storage', (cacheStatsData ? cacheStatsData.downloadCount + ' offline · ' + formatBytes(cacheStatsData.downloadBytes) : 'Music\\Vellune & Cache')],
+    ['appearance', 'palette', 'Appearance & Player', (S.ui.artworkBackdrop ? 'Artwork mesh' : 'Solid dark') + ' · ' + (S.ui.progressStyle || 'wavy')],
+    ['about', 'info', 'About & Trust', 'Vellune ' + appInfo.version + ' · Windows x64']
+  ];
+
+  let rail = '<div class="settings-rail">' + cats.map(([id, ic, title, sub]) =>
+    '<button class="settings-cat' + (settingsTab === id ? ' active' : '') + '" onclick="openSettings(\'' + id + '\')">' +
+    '<div class="settings-cat-icon">' + icon(ic) + '</div>' +
+    '<div style="min-width:0"><b class="cut">' + esc(title) + '</b><span class="by">' + esc(sub) + '</span></div></button>'
+  ).join('') + '</div>';
+
+  let panel = '<div class="settings-panel">';
+  if (settingsTab === 'account') {
+    const subLabel = accountInfo.checking ? 'Checking…'
+      : accountInfo.subscriptionActive === true ? 'Active Apple Music subscription'
+      : accountInfo.subscriptionActive === false ? 'No active subscription detected'
+      : connected ? 'Unknown (click Retry)' : 'Sign in to check';
+    const savedStr = accountInfo.savedAt ? new Date(accountInfo.savedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
+    panel += '<div class="settings-card">' +
+      '<div class="settings-card-head"><div class="sc-icon">' + icon('apple') + '</div><div style="min-width:0;flex:1"><b>Apple Music Web Session</b><div class="by">Library, playlists, albums, artists, search &amp; synced lyrics</div></div>' +
+      '<span class="status-pill ' + (connected ? 'ok' : configured ? 'warn' : '') + '">' + (connected ? 'Signed in' : configured ? 'Offline / Cached' : 'Not signed in') + '</span></div>' +
+      '<div class="settings-divider"></div>' +
+      '<div class="kv-row"><span>Storefront</span><span>' + esc(storefrontName(effectiveStorefront()) + ' (' + effectiveStorefront().toUpperCase() + ')') + '</span></div>' +
+      '<div class="kv-row"><span>Subscription</span><span>' + esc(subLabel) + (connected ? ' <button class="secondary" style="padding:3px 9px;font-size:11px;margin-left:6px" onclick="accountInfo.checking=true;am(\'accountInfo\');render()">Refresh</button>' : '') + '</span></div>' +
+      '<div class="kv-row"><span>Session saved</span><span>' + esc(savedStr) + '</span></div>' +
+      '<div class="kv-row"><span>Last library sync</span><span>' + esc(formatRelative(amLibrarySyncedAt)) + ' · ' + amSongs.length + ' songs, ' + amLists.length + ' playlists</span></div>' +
+      '<div class="line" style="margin-top:4px;flex-wrap:wrap">' +
+      (connected || configured
+        ? btn('sync', 'Sync library now', 'syncAM(false)', 'primary', syncingLibrary ? 'Syncing…' : 'Sync library now') +
+          btn('close', 'Sign out', "confirmDo('Sign out of Apple Music?','This clears the saved web session and cached web library. Your downloaded audio in Music\\\\Vellune stays intact.',()=>am('forget'))", 'danger-btn', 'Sign out')
+        : btn('apple', 'Connect Apple Music', 'setupAM()', 'primary', 'Sign in with Apple Music')) +
+      '</div></div>';
+
+    panel += '<div class="settings-card">' +
+      '<div class="settings-card-head"><div class="sc-icon">' + icon('shield') + '</div><div style="min-width:0;flex:1"><b>Native FairPlay Lossless</b><div class="by">On-device ALAC decryption for Lossless &amp; Hi-Res streaming and offline downloads</div></div>' +
+      '<span class="status-pill ' + (!native.available ? 'err' : native.signedIn ? 'ok' : '') + '">' + (!native.available ? 'Helper missing' : native.loading ? 'Checking…' : native.signedIn ? 'Signed in' : 'Not signed in') + '</span></div>' +
+      '<div class="settings-divider"></div>' +
+      (native.signedIn
+        ? '<div class="kv-row"><span>Account</span><span>' + esc(native.name || 'Apple ID') + '</span></div>' +
+          '<div class="kv-row"><span>Region</span><span>' + esc((native.region || effectiveStorefront()).toUpperCase()) + '</span></div>'
+        : '<p class="muted" style="margin:0">Apple only issues Lossless ALAC keys to native apps. Sign in here with your Apple ID (2FA supported) to stream and download ALAC up to 24-bit / 192 kHz.</p>') +
+      '<div class="line" style="margin-top:4px">' +
+      (!native.available ? '<span class="muted">Restore VelluneHelper.exe next to Vellune.exe.</span>'
+        : native.signedIn ? btn('close', 'Sign out of FairPlay', 'nativeLogout()', 'danger-btn', 'Sign out of FairPlay')
+        : btn('apple', 'Sign in for FairPlay', 'nativeSignIn()', 'primary', 'Sign in for FairPlay')) +
+      '</div></div>';
+
+    panel += '<div class="settings-card">' +
+      '<div class="settings-card-head"><div class="sc-icon">' + icon('search') + '</div><div style="min-width:0;flex:1"><b>Catalog Region / Storefront</b><div class="by">Used for Apple Music catalog search, albums, artists, and lyrics</div></div></div>' +
+      '<select onchange="S.preferredStorefront=this.value;save();render()">' +
+      '<option value="">Account default (' + esc((storefront || 'us').toUpperCase()) + ')</option>' +
+      STOREFRONTS.map(([code, label]) => '<option value="' + code + '" ' + (S.preferredStorefront === code ? 'selected' : '') + '>' + esc(label + ' (' + code.toUpperCase() + ')') + '</option>').join('') +
+      '</select></div>';
+  } else if (settingsTab === 'audio') {
+    const selQ = effectiveQuality();
+    const dlQ = S.downloadQuality || 'lossless';
+    panel += '<div class="settings-card"><h3>Streaming quality</h3><div class="choice-grid">' +
+      QUALITIES.map(([id, label, detail]) => {
+        const locked = (id === 'lossless' || id === 'hires') && !native.signedIn;
+        return '<button class="choice-card ' + (selQ === id ? 'on' : '') + '" onclick="chooseQuality(\'' + id + '\')">' +
+          '<b>' + esc(label) + (locked ? ' 🔒' : '') + '</b><span class="by">' + esc(detail) + '</span></button>';
+      }).join('') + '</div><div class="settings-divider"></div>' +
+      '<h3>Download quality</h3><div class="choice-grid">' +
+      DOWNLOAD_QUALITIES.map(([id, label, detail]) =>
+        '<button class="choice-card ' + (dlQ === id ? 'on' : '') + '" onclick="chooseDownloadQuality(\'' + id + '\')">' +
+        '<b>' + esc(label) + '</b><span class="by">' + esc(detail) + '</span></button>'
+      ).join('') + '</div><div class="settings-divider"></div>' +
+      '<div class="switch-row" onclick="toggleDownloadBadge()"><div><b>Show quality badge on downloaded tracks</b><div class="by">Displays codec &amp; sample rate (e.g. ALAC 24b/48k) beside downloaded songs</div></div>' +
+      '<div class="switch ' + (S.showDownloadQualityBadge ? 'on' : '') + '"></div></div></div>';
+
+    panel += '<div class="settings-card"><h3>Windows Audio Output &amp; Bit-Perfect WASAPI</h3>';
+    if (native.signedIn) {
+      if (nativeDevices === null) {
+        panel += '<p class="muted">Loading Windows WASAPI output devices…</p>';
+      } else {
+        panel += '<select onchange="setNativeDevice(this.value)"><option value="">System default (Shared WASAPI)</option>' +
+          nativeDevices.filter(dev => dev.exclusive).map(dev => '<option value="' + esc(dev.id) + '" ' + (S.device === dev.id ? 'selected' : '') + '>' + esc(dev.name) + '</option>').join('') +
+          '</select>';
+      }
+      panel += '<div class="switch-row" onclick="toggleBitPerfect()"><div><b>Bit-perfect exclusive WASAPI</b><div class="by">Sends decoded ALAC directly at source rate &amp; depth with 100% digital volume and DSP bypassed</div></div>' +
+        '<div class="switch ' + (S.bitPerfect ? 'on' : '') + '"></div></div>';
+    } else {
+      panel += '<p class="muted">Sign in to Native FairPlay under Account &amp; Region to choose exclusive WASAPI devices and bit-perfect output.</p>';
+    }
+    panel += '<div>' + btn('info', 'Inspect Active Signal Path', 'openQualityInspector()', 'secondary', 'Inspect Active Signal Path') + '</div></div>';
+
+    panel += '<div class="settings-card"><h3>Sound Enhancement (Classic &amp; Aurora)</h3>' +
+      '<p class="muted" style="margin:0">Vellune\'s Windows implementations of Takt\'s Classic and Aurora sound engines. Live updates apply immediately to active playback.</p>' +
+      '<div class="line" style="flex-wrap:wrap">' +
+      '<button class="' + (d.enabled ? 'primary' : 'secondary') + '" onclick="toggleSound()">' + icon('eq') + 'Sound processing: ' + (d.enabled ? 'On' : 'Off') + '</button>' +
+      '<button class="secondary ' + (d.compareDry ? 'on' : '') + '" onclick="toggleCompareDry()">Compare dry: ' + (d.compareDry ? 'On' : 'Off') + '</button></div>' +
+      '<div class="choice-grid">' +
+      '<button class="choice-card ' + (d.mode === 'classic' ? 'on' : '') + '" onclick="setSoundMode(\'classic\')"><b>Classic</b><span class="by">EQ presets, strength, bass/clarity &amp; 5-band EQ</span></button>' +
+      '<button class="choice-card ' + (d.mode === 'aurora' ? 'on' : '') + '" onclick="setSoundMode(\'aurora\')"><b>Aurora</b><span class="by">Takt-style adaptive dynamics, stereo width &amp; 10-band EQ</span></button></div>';
+    if (d.mode === 'classic') {
+      const c = d.classic;
+      panel += '<div class="chip-row">' + Object.entries(SOUND_CLASSIC_PRESETS).map(([k, p]) =>
+        '<button class="chip ' + (c.preset === k ? 'active' : '') + '" onclick="setClassicPreset(\'' + k + '\')">' + esc(p.label) + '</button>'
+      ).join('') + '</div>';
+      panel += soundRange('classic', 'strength', 'Effect strength', c.strength, 0, 100, '%');
+      panel += soundRange('classic', 'bass', 'Bass boost', c.bass, -100, 100, '%');
+      panel += soundRange('classic', 'clarity', 'Clarity boost', c.clarity, -100, 100, '%');
+      panel += '<h4>5-Band Equalizer</h4><div class="eq-grid">' + SOUND_CLASSIC_BANDS.map((hz, i) => soundBandRange('classic', i, hz + ' Hz', c.eq[i], -10, 10)).join('') + '</div>';
+    } else {
+      const au = d.aurora;
+      panel += '<div class="chip-row">' + Object.entries(SOUND_AURORA_STYLES).map(([k, s]) =>
+        '<button class="chip ' + (au.style === k ? 'active' : '') + '" onclick="setAuroraStyle(\'' + k + '\')">' + esc(s.label) + '</button>'
+      ).join('') + '</div><div class="by">' + esc(SOUND_AURORA_STYLES[au.style].note) + '</div>';
+      panel += soundRange('aurora', 'intensity', 'Intensity', au.intensity, 0, 100, '%');
+      panel += soundRange('aurora', 'bass', 'Fullness / bass', au.bass, 0, 100, '%');
+      panel += soundRange('aurora', 'presence', 'Vocal presence', au.presence, 0, 100, '%');
+      panel += soundRange('aurora', 'width', 'Stereo width', au.width, 0, 100, '%');
+      panel += soundRange('aurora', 'detail', 'Detail', au.detail, 0, 100, '%');
+      panel += '<h4>10-Band Aurora EQ</h4><div class="eq-grid">' + SOUND_AURORA_BANDS.map((hz, i) => soundBandRange('aurora', i, hz + ' Hz', au.eq[i], -9, 9)).join('') + '</div>';
+    }
+    panel += '</div>';
+  } else if (settingsTab === 'storage') {
+    const st = cacheStatsData || {};
+    const dlDir = st.downloadDir || appInfo.downloadDir || 'Music\\Vellune';
+    const defDir = st.defaultDownloadDir || appInfo.defaultDownloadDir || '';
+    const isDef = !defDir || dlDir.toLowerCase() === defDir.toLowerCase();
+    panel += '<div class="settings-card">' +
+      '<div class="settings-card-head"><div class="sc-icon">' + icon('folder') + '</div><div style="min-width:0;flex:1"><b>Music Downloads Folder</b><div class="by">Offline Apple Music downloads are organized by Artist / Album inside your Music folder</div></div></div>' +
+      '<div class="path-box">' + esc(dlDir) + '</div>' +
+      '<div class="kv-row"><span>Downloaded tracks</span><span>' + (st.downloadCount ?? downloadedBySong.size) + ' songs · ' + formatBytes(st.downloadBytes || 0) + '</span></div>' +
+      '<div class="line" style="flex-wrap:wrap">' +
+      btn('folder', 'Open in Explorer', "send('openDownloads')", 'primary', 'Open Downloads folder') +
+      btn('plus', 'Choose folder', "send('pickDownloadDir')", 'secondary', 'Change folder') +
+      (!isDef ? btn('recent', 'Reset to Music\\Vellune', "send('resetDownloadDir')", 'secondary', 'Reset to Music\\Vellune') : '') +
+      '</div></div>';
+
+    panel += '<div class="settings-card">' +
+      '<div class="settings-card-head"><div class="sc-icon">' + icon('sync') + '</div><div style="min-width:0;flex:1"><b>Metadata, Lyrics &amp; Artwork Cache</b><div class="by">Playlists, library songs, albums, artists, lyrics, and covers are cached on disk so views open instantaneously</div></div></div>' +
+      '<div class="kv-row"><span>Metadata &amp; lyrics cache</span><span>' + (st.cacheFiles || 0) + ' files · ' + formatBytes(st.cacheBytes || 0) + '</span></div>' +
+      '<div class="kv-row"><span>Artwork image cache</span><span>' + (st.artFiles || 0) + ' images · ' + formatBytes(st.artBytes || 0) + '</span></div>' +
+      '<div class="kv-row"><span>App data folder</span><span>' + esc(st.dataDir || appInfo.dataDir || '') + '</span></div>' +
+      '<div class="line" style="flex-wrap:wrap">' +
+      btn('sync', 'Force resync library', 'syncAM(false)', 'secondary', 'Force resync library') +
+      btn('folder', 'Open data folder', "send('openDataDir')", 'secondary', 'Open data folder') +
+      btn('trash', 'Clear metadata & artwork cache', "confirmDo('Clear cache?','This clears cached playlists, album/artist views, lyrics, and cached cover thumbnails. Your downloaded songs and logins stay intact.',()=>{amPlaylistCache.clear();amAlbumCache.clear();amArtistCache.clear();lyricsCache.clear();send('cacheClear')})", 'danger-btn', 'Clear cache') +
+      '</div></div>';
+  } else if (settingsTab === 'appearance') {
+    const ui = ensureUiSettings();
+    const swatches = [
+      ['coral', '#ff7a6b', 'Coral'],
+      ['rose', '#ff4d7d', 'Takt Rose'],
+      ['violet', '#a78bfa', 'Violet'],
+      ['ocean', '#38bdf8', 'Ocean'],
+      ['emerald', '#34d399', 'Emerald']
+    ];
+    panel += '<div class="settings-card"><h3>Accent Color</h3><div class="swatch-row">' +
+      swatches.map(([k, hex, name]) => '<button class="swatch ' + (ui.accent === k ? 'on' : '') + '" title="' + name + '" style="background:' + hex + '" onclick="setUiOption(\'accent\',\'' + k + '\')"></button>').join('') +
+      '</div></div>';
+
+    panel += '<div class="settings-card"><h3>Full-Screen Now Playing &amp; Lyrics</h3>' +
+      '<div class="switch-row" onclick="setUiOption(\'artworkBackdrop\',!S.ui.artworkBackdrop)"><div><b>Artwork mesh backdrop</b><div class="by">Extracts cover colors (OKLab palette) into an ambient fluid gradient like Takt</div></div><div class="switch ' + (ui.artworkBackdrop ? 'on' : '') + '"></div></div>' +
+      '<div class="switch-row" onclick="setUiOption(\'animateBackdrop\',!S.ui.animateBackdrop)"><div><b>Animate mesh background</b><div class="by">Gently drifts and blends the cover color pools while Now Playing is open</div></div><div class="switch ' + (ui.animateBackdrop ? 'on' : '') + '"></div></div>' +
+      '<div class="switch-row" onclick="setUiOption(\'lyricsBlur\',!S.ui.lyricsBlur)"><div><b>Synced lyrics focus-blur effect</b><div class="by">Blurs and scales inactive lyric lines; scrolling manually unblurs automatically</div></div><div class="switch ' + (ui.lyricsBlur ? 'on' : '') + '"></div></div>' +
+      '<div class="settings-divider"></div><h4>Progress bar style</h4><div class="choice-grid">' +
+      [['wavy', 'Expressive Wavy', 'Takt animated wave when playing, flattens smoothly when paused'],
+       ['glow', 'Luminous Glow', 'Smooth progress ribbon with artwork-tinted trailing glow'],
+       ['slider', 'Classic Slider', 'Clean precision scrub track']].map(([id, label, desc]) =>
+        '<button class="choice-card ' + (ui.progressStyle === id ? 'on' : '') + '" onclick="setUiOption(\'progressStyle\',\'' + id + '\')"><b>' + esc(label) + '</b><span class="by">' + esc(desc) + '</span></button>'
+      ).join('') + '</div></div>';
+
+    panel += '<div class="settings-card"><h3>Bottom Player Bar</h3>' +
+      '<div class="switch-row" onclick="setUiOption(\'miniBackdrop\',!S.ui.miniBackdrop)"><div><b>Artwork-tinted bottom player</b><div class="by">Subtle animated cover-color mesh behind the persistent bottom player bar</div></div><div class="switch ' + (ui.miniBackdrop ? 'on' : '') + '"></div></div>' +
+      '<div class="soundSlider"><div class="line"><span>Tint intensity</span><div class="spacer"></div><output>' + Math.round(ui.miniIntensity) + '%</output></div>' +
+      '<input type="range" min="15" max="100" value="' + ui.miniIntensity + '" style="--pct:' + ((ui.miniIntensity - 15) / 85 * 100) + '%" oninput="S.ui.miniIntensity=+this.value;this.closest(\'.soundSlider\').querySelector(\'output\').textContent=this.value+\'%\';this.style.setProperty(\'--pct\',((+this.value-15)/85*100)+\'%\')" onchange="save()"></div></div>';
+  } else {
+    panel += '<div class="settings-card">' +
+      '<div class="settings-card-head"><img src="/icon.png" width="46" height="46" style="border-radius:12px" alt=""><div><b style="font-size:17px">Vellune for Windows</b><div class="by">Version ' + esc(appInfo.version) + ' · Takt-inspired desktop client for Apple Music &amp; local lossless audio</div></div></div>' +
+      '<div class="settings-divider"></div>' +
+      '<div class="kv-row"><span>Downloads folder</span><span>' + esc(appInfo.downloadDir || 'Music\\Vellune') + '</span></div>' +
+      '<div class="kv-row"><span>Active data folder</span><span>' + esc(appInfo.dataDir || '') + '</span></div>' +
+      '<div class="kv-row"><span>Native FairPlay helper</span><span>' + (native.available ? 'Present (VelluneHelper.exe)' : 'Missing') + '</span></div>' +
+      '<div class="settings-divider"></div>' +
+      '<h3>Windows SmartScreen note</h3>' +
+      '<p class="muted" style="margin:0">Vellune includes a Windows 10/11 application manifest (asInvoker, PerMonitorV2 DPI). To eliminate the Windows Defender SmartScreen warning on downloaded builds, release binaries must be signed with a publicly trusted Authenticode certificate (such as Microsoft Artifact Signing, SignPath Foundation for open-source projects, or an OV/EV code-signing certificate) via <code>src/sign.ps1</code> or the signed release workflow. For a trusted ZIP you downloaded directly, right-click the ZIP → Properties → Unblock before extracting.</p></div>';
+  }
+  panel += '</div>';
+
+  return '<div class="line toolbar"><h2>Settings</h2></div><div class="settings-shell">' + rail + panel + '</div>';
+}
+
+// ---- Events from C# Host ----
+function nativeEvent(m) {
+  if (m.kind === 'native') {
+    native = Object.assign(native, m);
+    if (!native.available) native.signedIn = false;
+    if (page === 'apple' || page === 'settings') render();
+    player();
+    return true;
+  }
+  if (m.kind === 'nativeLoginStarted') { note('Contacting Apple…'); return true; }
+  if (m.kind === 'native2fa') { nativeCode(m.resent); return true; }
+  if (m.kind === 'nativeLoginDone') {
+    if (['nativeSignIn', 'nativeCode'].includes($('modal').dataset.kind)) $('modal').close();
+    native.loading = false; note('Native FairPlay connected.');
+    render(); player(); return true;
+  }
+  if (m.kind === 'nativeLoginError') {
+    native.loading = false;
+    if ($('modal').dataset.kind === 'nativeCode') $('modal').close();
+    if (native.available) nativeSignIn(m.text); else note(m.text);
+    return true;
+  }
+  if (m.kind === 'nativeDevices') {
+    nativeDevices = Array.isArray(m.devices) ? m.devices : [];
+    if (m.error) note(m.error);
+    if (page === 'settings') render();
+    return true;
+  }
+  if (m.kind === 'nativeQuality') {
+    if (String(m.serial) !== String(serial)) return true;
+    remote.quality = m;
+    player();
+    return true;
+  }
+  if (m.kind === 'download') {
+    const old = downloads[m.id] || {};
+    downloads[m.id] = Object.assign(old, m);
+    if (m.state === 'downloading' && old.state !== 'downloading') note('Downloading ' + m.title + '…');
+    if (m.state === 'error') note('Download failed: ' + m.text, 6000);
+    if (m.state === 'downloading') {
+      if (!downloadRefresh) {
+        downloadRefresh = setTimeout(() => {
+          downloadRefresh = 0;
+          if (page === 'downloads') render();
+          else if (page !== 'settings') patchDownloadCells(m.id);
+        }, 250);
+      }
+    } else if (page !== 'settings') {
+      render();
+    }
+    return true;
+  }
+  if (m.kind === 'downloaded') {
+    db.set(m.row.id, m.row);
+    rebuildDownloadIndex();
+    note('Downloaded ' + m.row.title + ' · ' + qualityTag(m.actualQuality, m.sampleRate, m.bitDepth, m.codec), 4500);
+    render();
+    return true;
+  }
+  if (m.kind === 'cacheData') {
+    const fn = cachePending.get(m.id);
+    if (fn) { cachePending.delete(m.id); fn(m.data || null); }
+    return true;
+  }
+  if (m.kind === 'cacheStats' || m.kind === 'cacheCleared') {
+    cacheStatsData = m.stats || null;
+    if (m.kind === 'cacheCleared') note('Cache cleared.');
+    if (page === 'settings') render();
+    return true;
+  }
+  if (m.kind === 'downloadDir') {
+    appInfo.downloadDir = m.dir || '';
+    appInfo.defaultDownloadDir = m.defaultDir || appInfo.defaultDownloadDir;
+    if (cacheStatsData) cacheStatsData.downloadDir = appInfo.downloadDir;
+    note('Downloads folder set to ' + appInfo.downloadDir);
+    if (page === 'settings') render();
+    return true;
+  }
+  if (m.kind === 'fullscreen') {
+    appInfo.fullscreen = !!m.active;
+    if (typeof updateNpFullscreenIcon === 'function') updateNpFullscreenIcon();
+    return true;
+  }
+  if (m.kind === 'lyricsData') {
+    const fn = lyricsPending.get(m.id);
+    if (fn) { lyricsPending.delete(m.id); fn(m); }
+    return true;
+  }
+  if (m.kind === 'accountInfo') {
+    accountInfo.checking = false;
+    accountInfo.signedIn = !!m.signedIn;
+    accountInfo.verified = !!m.verified;
+    if (m.storefront) { storefront = m.storefront; accountInfo.storefront = m.storefront; }
+    accountInfo.subscriptionActive = m.subscriptionActive;
+    if (m.savedAt) accountInfo.savedAt = m.savedAt;
+    accountInfo.error = m.error || '';
+    saveAppleCache();
+    if (page === 'settings' || page === 'apple') render();
+    return true;
+  }
+  return false;
+}
+
+function cloudEvent(m) {
+  switch (m.kind) {
+    case 'response': {
+      const p = pending.get(m.id); if (!p) return;
+      pending.delete(m.id);
+      try { if (m.error) throw Error(m.error); p.resolve(JSON.parse(m.body)); }
+      catch (e) { p.reject(e); }
+      return;
+    }
+    case 'sessionResumed':
+      connected = configured = true;
+      accountInfo.signedIn = true; accountInfo.verified = true;
+      if (m.storefront) { storefront = m.storefront; accountInfo.storefront = m.storefront; }
+      if (typeof m.subscriptionActive === 'boolean') accountInfo.subscriptionActive = m.subscriptionActive;
+      if (m.savedAt) accountInfo.savedAt = m.savedAt;
+      updateSyncButton();
+      // Only refresh in background if library cache is empty or stale (> 30m) — NEVER hijack view!
+      if (!amSongs.length || !isCacheFresh(amLibrarySyncedAt)) {
+        syncAM(true);
+      } else {
+        nav();
+        if (page === 'settings' || page === 'apple') render();
+      }
+      return;
+    case 'sessionOffline':
+      connected = false;
+      accountInfo.verified = false;
+      if (m.savedAt) accountInfo.savedAt = m.savedAt;
+      updateSyncButton();
+      return;
+    case 'connected':
+      connected = configured = true;
+      accountInfo.signedIn = true; accountInfo.verified = true;
+      if (m.storefront) { storefront = m.storefront; accountInfo.storefront = m.storefront; }
+      if (typeof m.subscriptionActive === 'boolean') accountInfo.subscriptionActive = m.subscriptionActive;
+      if (m.savedAt) accountInfo.savedAt = m.savedAt;
+      syncAM(false);
+      if (page === 'apple') render();
+      return;
+    case 'disconnected':
+    case 'authExpired': {
+      serial++; session++; connected = configured = false; progress = storefront = '';
+      accountInfo = { signedIn: false, verified: false, storefront: '', subscriptionActive: null, savedAt: 0, checking: false, error: '' };
+      amSongs = []; amLists = []; amAlbums = []; amArtists = []; amLibrarySyncedAt = 0;
+      amPlaylistCache.clear(); amAlbumCache.clear(); amArtistCache.clear();
+      const t = track();
+      if (t && !t.nativeLocal && !getDownloadedTrack(t)) {
+        serial++; am('stop'); remote.paused = true; remote.quality = null; current = ''; S.idx = -1;
+        a.removeAttribute('src'); a.load();
+      }
+      for (const [id, row] of db) if (row.apple) db.delete(id);
+      S.idx = S.queue.slice(0, S.idx + 1).filter(id => db.has(id)).length - 1;
+      S.queue = S.queue.filter(id => db.has(id));
+      save(); render(); player();
+      if (m.kind === 'authExpired') note(m.text || 'Apple Music web session expired. Connect Apple Music again.', 7000);
+      return;
+    }
+    case 'status': {
+      if (!isAM() || String(serial) !== m.serial) return;
+      const before = remote.paused, oldQuality = remote.quality;
+      remote = { paused: !m.playing, currentTime: m.position, duration: m.duration || track()?.seconds || 0, quality: oldQuality };
+      if (before && !remote.paused) a.onplaying();
+      if (before !== remote.paused) player(); else tick();
+      return;
+    }
+    case 'ended':
+      if (isAM() && String(serial) === m.serial) { remote.paused = true; remote.currentTime = remote.duration; a.onended(); }
+      return;
+    case 'appleError':
+      remote.paused = true; remote.quality = null; player(); note(m.text, 6000);
+      return;
+  }
+}
+
+async function cloudPlay() {
+  const t = track();
+  if (!t) return;
+  const n = ++serial;
+  // Offline-first: if a downloaded ALAC file exists on disk for this song, play it locally!
+  const dlTrack = getDownloadedTrack(t);
+  if (dlTrack) {
+    remote = { paused: true, currentTime: 0, duration: dlTrack.seconds || t.seconds || 0, quality: null };
+    const bp = wantsBitPerfect(dlTrack);
+    am('playfile', {
+      serial: String(n), id: dlTrack.id, song: dlTrack.song || t.song || '',
+      volume: String(bp ? 1 : (a.muted ? 0 : a.volume)),
+      device: S.device || '', bitPerfect: bp, dsp: dspConfig()
+    });
+    return;
+  }
+  if (!connected) { note('This song is not downloaded. Connect Apple Music to stream.'); go('apple'); return; }
+  if (!t.song) await resolveCatalog(t);
+  if (n !== serial || t !== track() || !connected) return;
+  if (!t.song) return note('No Apple catalog match for this track.');
+  if (!native.available) { note('VelluneHelper.exe is missing. Native FairPlay is required for Apple Music playback.'); return; }
+  if (!native.signedIn) { note('Sign in to Native FairPlay to play Apple Music.'); nativeSignIn(); return; }
+  remote = { paused: true, currentTime: 0, duration: t.seconds || 0, quality: null };
+  const bp = wantsBitPerfect(t);
+  am('play', {
+    serial: String(n), song: String(t.song), quality: effectiveQuality(),
+    device: S.device || '', bitPerfect: bp,
+    volume: String(bp ? 1 : (a.muted ? 0 : a.volume)), dsp: dspConfig()
+  });
+}
+function seekTo(sec) { if (isAM()) am('seek', { seconds: String(sec) }); else a.currentTime = sec; }
+function cloudVolume() { if (!isAM() || volumeLocked()) return; am('volume', { volume: String(a.muted ? 0 : a.volume) }); }
+function updateSyncButton() {
+  const b = $('syncTop');
+  if (!b) return;
+  b.hidden = !connected;
+  b.disabled = syncingLibrary;
+  b.innerHTML = icon('sync') + (syncingLibrary ? 'Syncing…' : 'Sync');
 }

@@ -2,11 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -15,14 +18,22 @@ partial class Vellune {
  const string AppleWebLoginUrl="https://music.apple.com/us/login";
  class AppleWebSession {
   public string MediaUserToken="",DeveloperToken="";
+  public long SavedAt;
  }
  class AppleWebCheck {
-  public string State="missing",Error="";
+  public string State="missing",Error="",Storefront="";
+  public bool? SubscriptionActive;
+  public long SavedAt;
  }
  class AppleWebReply {
   public bool Ok;
   public string Body="",Error="",DeveloperToken="";
   public int Status;
+ }
+ class LyricLineItem {
+  public long startMs;
+  public long endMs;
+  public string text="";
  }
  readonly object appleWebSessionLock=new object();
  readonly SemaphoreSlim appleWebGate=new SemaphoreSlim(1,1);
@@ -33,6 +44,9 @@ partial class Vellune {
  string appleLoginRejected="";
  string AppleWebSessionPath {get{return Path.Combine(root,"apple-web.bin");}}
  string AppleWebClearMarker {get{return Path.Combine(root,"apple-web-clear");}}
+ static long UnixMsNow(){
+  return (long)(DateTime.UtcNow-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds;
+ }
 
  AppleWebSession LoadAppleWebSession(){
   lock(appleWebSessionLock){
@@ -43,13 +57,18 @@ partial class Vellune {
     var data=json.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(raw));
     string media=Str(data,"mediaUserToken"),developer=Str(data,"developerToken");
     if(media.Length==0)return null;
-    appleWebSession=new AppleWebSession{MediaUserToken=media,DeveloperToken=developer};
+    long savedAt=(long)Num(data,"savedAt",0);
+    if(savedAt<=0){
+     try{savedAt=(long)(File.GetLastWriteTimeUtc(AppleWebSessionPath)-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds;}catch{}
+    }
+    appleWebSession=new AppleWebSession{MediaUserToken=media,DeveloperToken=developer,SavedAt=savedAt};
     return appleWebSession;
    }catch{appleWebSession=null;return null;}
   }
  }
  void SaveAppleWebSessionLocked(AppleWebSession session){
-  string raw=json.Serialize(new{mediaUserToken=session.MediaUserToken,developerToken=session.DeveloperToken});
+  if(session.SavedAt<=0)session.SavedAt=UnixMsNow();
+  string raw=json.Serialize(new{mediaUserToken=session.MediaUserToken,developerToken=session.DeveloperToken,savedAt=session.SavedAt});
   byte[] blob=ProtectedData.Protect(Encoding.UTF8.GetBytes(raw),null,DataProtectionScope.CurrentUser);
   string temp=AppleWebSessionPath+".tmp";
   File.WriteAllBytes(temp,blob);
@@ -57,7 +76,7 @@ partial class Vellune {
  }
  void StoreAppleWebSession(string media,string developer){
   lock(appleWebSessionLock){
-   appleWebSession=new AppleWebSession{MediaUserToken=media,DeveloperToken=developer};
+   appleWebSession=new AppleWebSession{MediaUserToken=media,DeveloperToken=developer,SavedAt=UnixMsNow()};
    SaveAppleWebSessionLocked(appleWebSession);
   }
   try{if(File.Exists(Path.Combine(root,"developer.bin")))File.Delete(Path.Combine(root,"developer.bin"));}catch{}
@@ -110,16 +129,63 @@ partial class Vellune {
    }
   }catch(Exception ex){reply.Error=ex.Message;return reply;}
  }
-
- async Task<AppleWebCheck> CheckAppleWebSession(bool announce){
+ string ParseStorefrontId(string body){
+  try{
+   var rootObj=json.Deserialize<Dictionary<string,object>>(body);
+   object dataObj;
+   if(rootObj!=null&&rootObj.TryGetValue("data",out dataObj)){
+    var arr=dataObj as object[];
+    if(arr!=null&&arr.Length>0){
+     var first=arr[0] as Dictionary<string,object>;
+     if(first!=null)return Str(first,"id").ToLowerInvariant();
+    }
+   }
+  }catch{}
+  return "";
+ }
+ bool? ParseSubscriptionActive(string body){
+  try{
+   var rootObj=json.Deserialize<Dictionary<string,object>>(body);
+   object metaObj;
+   if(rootObj!=null&&rootObj.TryGetValue("meta",out metaObj)){
+    var meta=metaObj as Dictionary<string,object>;
+    object subObj;
+    if(meta!=null&&meta.TryGetValue("subscription",out subObj)){
+     var sub=subObj as Dictionary<string,object>;
+     object activeObj;
+     if(sub!=null&&sub.TryGetValue("active",out activeObj)&&activeObj!=null){
+      return Convert.ToBoolean(activeObj,CultureInfo.InvariantCulture);
+     }
+    }
+   }
+  }catch{}
+  return null;
+ }
+ async Task<AppleWebCheck> CheckAppleWebSession(bool announce,bool isResume){
   var result=new AppleWebCheck();
   AppleWebSession session=LoadAppleWebSession();
   if(session==null)return result;
+  result.SavedAt=session.SavedAt;
   var reply=await RunWebGetAsync("/v1/me/storefront",session);
   if(reply.Ok){
    UpdateAppleWebDeveloperToken(session.MediaUserToken,reply.DeveloperToken);
    result.State="valid";
-   if(announce)Send(new{kind="connected"});
+   result.Storefront=ParseStorefrontId(reply.Body);
+   try{
+    var subReply=await RunWebGetAsync("/v1/me/account?meta=subscription",session);
+    if(subReply.Ok){
+     UpdateAppleWebDeveloperToken(session.MediaUserToken,subReply.DeveloperToken);
+     result.SubscriptionActive=ParseSubscriptionActive(subReply.Body);
+    }
+   }catch{}
+   if(announce){
+    Send(new{
+     kind=isResume?"sessionResumed":"connected",
+     storefront=result.Storefront,
+     subscriptionActive=result.SubscriptionActive,
+     savedAt=result.SavedAt
+    });
+   }
    return result;
   }
   result.Error=reply.Error;
@@ -129,15 +195,33 @@ partial class Vellune {
    if(announce)Send(new{kind="authExpired",text="Apple Music web session expired. Connect Apple Music again to refresh your library."});
   }else{
    result.State="failed";
-   if(announce)Send(new{kind="note",text="Could not verify Apple Music: "+reply.Error,timeout=7000});
+   if(announce&&!isResume)Send(new{kind="note",text="Could not verify Apple Music: "+reply.Error,timeout=7000});
+   if(announce&&isResume)Send(new{kind="sessionOffline",error=reply.Error,savedAt=result.SavedAt});
   }
   return result;
  }
  async void ResumeAppleWebSessionLater(){
   try{
    await appleWebGate.WaitAsync();
-   try{if(HasAppleWebSession())await CheckAppleWebSession(true);}finally{appleWebGate.Release();}
+   try{if(HasAppleWebSession())await CheckAppleWebSession(true,true);}finally{appleWebGate.Release();}
   }catch{}
+ }
+ async Task SendAccountInfo(){
+  AppleWebSession session=LoadAppleWebSession();
+  if(session==null){
+   Send(new{kind="accountInfo",signedIn=false,storefront="",subscriptionActive=(bool?)null,savedAt=0L,error=""});
+   return;
+  }
+  var check=await CheckAppleWebSession(false,true);
+  Send(new{
+   kind="accountInfo",
+   signedIn=check.State=="valid"||check.State=="failed",
+   verified=check.State=="valid",
+   storefront=check.Storefront,
+   subscriptionActive=check.SubscriptionActive,
+   savedAt=check.SavedAt,
+   error=check.Error
+  });
  }
 
  void ShowAppleWebLogin(bool show){
@@ -187,15 +271,25 @@ partial class Vellune {
    var reply=await RunWebGetAsync("/v1/me/storefront",session);
    if(!appleLoginActive||apple!=view)return;
    if(reply.Ok){
+    string sf=ParseStorefrontId(reply.Body);
     try{StoreAppleWebSession(token,String.IsNullOrEmpty(reply.DeveloperToken)?session.DeveloperToken:reply.DeveloperToken);}
     catch{
      appleLoginRejected=token;
      SetAppleLoginStatus("Could not save the Apple web session. Check write access to the active data folder.",true);
      return;
     }
+    bool? subActive=null;
+    try{
+     var fresh=LoadAppleWebSession();
+     if(fresh!=null){
+      var subReply=await RunWebGetAsync("/v1/me/account?meta=subscription",fresh);
+      if(subReply.Ok)subActive=ParseSubscriptionActive(subReply.Body);
+     }
+    }catch{}
     try{if(File.Exists(AppleWebClearMarker))File.Delete(AppleWebClearMarker);}catch{}
     StopAppleWebLogin();SetAppleLoginStatus("",false);ShowAppleWebLogin(false);
-    Send(new{kind="connected"});
+    var saved=LoadAppleWebSession();
+    Send(new{kind="connected",storefront=sf,subscriptionActive=subActive,savedAt=saved!=null?saved.SavedAt:UnixMsNow()});
     return;
    }
    appleLoginRejected=token;
@@ -256,9 +350,9 @@ partial class Vellune {
  async Task StartAppleWebLogin(){
   var check=new AppleWebCheck();
   await appleWebGate.WaitAsync();
-  try{check=await CheckAppleWebSession(false);}
+  try{check=await CheckAppleWebSession(false,false);}
   finally{appleWebGate.Release();}
-  if(check.State=="valid"){Send(new{kind="connected"});return;}
+  if(check.State=="valid"){Send(new{kind="connected",storefront=check.Storefront,subscriptionActive=check.SubscriptionActive,savedAt=check.SavedAt});return;}
   if(check.State=="invalid"){Send(new{kind="authExpired",text="Apple Music web session expired. Connect Apple Music again to refresh your library."});await ShowAppleWebLogin();return;}
   if(check.State=="failed"){Send(new{kind="note",text="Could not verify Apple Music: "+check.Error,timeout=7000});return;}
   await ShowAppleWebLogin();
@@ -277,11 +371,256 @@ partial class Vellune {
   SetAppleLoginStatus("",false);ShowAppleWebLogin(false);
   Send(new{kind="disconnected"});
  }
+
+ // ---- Synced Lyrics (Apple Music TTML + LRCLIB fallback + disk cache, matching Takt) ----
+ static readonly Regex TtmlPRegex=new Regex(@"<p\b([^>]*)>(.*?)</p>",RegexOptions.Singleline|RegexOptions.IgnoreCase);
+ static readonly Regex TtmlAttrRegex=new Regex(@"([a-zA-Z0-9:_-]+)\s*=\s*(?:""([^""]*)""|'([^']*)')");
+ static readonly Regex TagStripRegex=new Regex(@"<[^>]+>");
+ static readonly Regex MultiSpaceRegex=new Regex(@"\s+");
+ static readonly Regex LrcTagRegex=new Regex(@"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]");
+ static readonly Regex XmlDecEntityRegex=new Regex(@"&#(\d+);");
+ static readonly Regex XmlHexEntityRegex=new Regex(@"&#x([0-9a-fA-F]+);");
+
+ static string DecodeXmlEntities(string text){
+  if(String.IsNullOrEmpty(text))return "";
+  string s=text.Replace("&amp;","&").Replace("&apos;","'").Replace("&quot;","\"").Replace("&lt;","<").Replace("&gt;",">");
+  s=XmlDecEntityRegex.Replace(s,m=>{int code;return int.TryParse(m.Groups[1].Value,out code)?((char)code).ToString():m.Value;});
+  s=XmlHexEntityRegex.Replace(s,m=>{int code;return int.TryParse(m.Groups[1].Value,NumberStyles.HexNumber,CultureInfo.InvariantCulture,out code)?((char)code).ToString():m.Value;});
+  return s;
+ }
+ static long ParseTtmlTimestamp(string raw){
+  if(String.IsNullOrWhiteSpace(raw))return -1;
+  string v=raw.Trim();
+  double d;
+  if(v.EndsWith("ms",StringComparison.OrdinalIgnoreCase)){
+   return double.TryParse(v.Substring(0,v.Length-2),NumberStyles.Float,CultureInfo.InvariantCulture,out d)?(long)d:-1;
+  }
+  if(v.EndsWith("s",StringComparison.OrdinalIgnoreCase)){
+   return double.TryParse(v.Substring(0,v.Length-1),NumberStyles.Float,CultureInfo.InvariantCulture,out d)?(long)(d*1000.0):-1;
+  }
+  string[] parts=v.Split(':');
+  if(parts.Length==1){
+   return double.TryParse(parts[0],NumberStyles.Float,CultureInfo.InvariantCulture,out d)?(long)(d*1000.0):-1;
+  }
+  if(parts.Length==2){
+   long m;double s;
+   if(long.TryParse(parts[0],NumberStyles.Integer,CultureInfo.InvariantCulture,out m)&&double.TryParse(parts[1],NumberStyles.Float,CultureInfo.InvariantCulture,out s))
+    return m*60000L+(long)(s*1000.0);
+   return -1;
+  }
+  if(parts.Length==3){
+   long h,m;double s;
+   if(long.TryParse(parts[0],NumberStyles.Integer,CultureInfo.InvariantCulture,out h)&&long.TryParse(parts[1],NumberStyles.Integer,CultureInfo.InvariantCulture,out m)&&double.TryParse(parts[2],NumberStyles.Float,CultureInfo.InvariantCulture,out s))
+    return h*3600000L+m*60000L+(long)(s*1000.0);
+   return -1;
+  }
+  return -1;
+ }
+ static List<LyricLineItem> ParseTtml(string ttml,out bool isSynced){
+  var list=new List<LyricLineItem>();
+  isSynced=false;
+  if(String.IsNullOrEmpty(ttml))return list;
+  foreach(Match m in TtmlPRegex.Matches(ttml)){
+   string attrsRaw=m.Groups[1].Value;
+   string inner=m.Groups[2].Value;
+   long beginMs=-1,endMs=-1;
+   foreach(Match am in TtmlAttrRegex.Matches(attrsRaw)){
+    string k=am.Groups[1].Value;
+    string val=am.Groups[2].Success?am.Groups[2].Value:am.Groups[3].Value;
+    if(k=="begin")beginMs=ParseTtmlTimestamp(val);
+    else if(k=="end")endMs=ParseTtmlTimestamp(val);
+   }
+   string text=DecodeXmlEntities(TagStripRegex.Replace(inner," ").Replace("\r"," ").Replace("\n"," "));
+   text=MultiSpaceRegex.Replace(text," ").Trim();
+   if(text.Length==0)continue;
+   if(beginMs>=0)isSynced=true;
+   list.Add(new LyricLineItem{startMs=beginMs,endMs=endMs,text=text});
+  }
+  if(isSynced){
+   list.Sort((a,b)=>(a.startMs<0?long.MaxValue:a.startMs).CompareTo(b.startMs<0?long.MaxValue:b.startMs));
+  }
+  return list;
+ }
+ static List<LyricLineItem> ParseLrcText(string lrc){
+  var raw=new List<KeyValuePair<long,string>>();
+  if(String.IsNullOrEmpty(lrc))return new List<LyricLineItem>();
+  foreach(string line in lrc.Split(new[]{"\r\n","\n"},StringSplitOptions.None)){
+   var matches=LrcTagRegex.Matches(line);
+   if(matches.Count==0)continue;
+   string text=LrcTagRegex.Replace(line,"").Trim();
+   if(text.Length==0)continue;
+   foreach(Match m in matches){
+    long min,sec;
+    if(!long.TryParse(m.Groups[1].Value,out min)||!long.TryParse(m.Groups[2].Value,out sec))continue;
+    string frac=m.Groups[3].Success?m.Groups[3].Value:"";
+    long ms=0,parsedFrac=0;
+    if(frac.Length>0&&long.TryParse(frac.Length>3?frac.Substring(0,3):frac,out parsedFrac)){
+     if(frac.Length==1)ms=parsedFrac*100L;
+     else if(frac.Length==2)ms=parsedFrac*10L;
+     else ms=parsedFrac;
+    }
+    raw.Add(new KeyValuePair<long,string>(min*60000L+sec*1000L+ms,text));
+   }
+  }
+  raw.Sort((a,b)=>a.Key.CompareTo(b.Key));
+  var result=new List<LyricLineItem>(raw.Count);
+  for(int i=0;i<raw.Count;i++){
+   long nextStart=(i+1<raw.Count)?raw[i+1].Key:(raw[i].Key+5000L);
+   result.Add(new LyricLineItem{startMs=raw[i].Key,endMs=nextStart,text=raw[i].Value});
+  }
+  return result;
+ }
+ string ExtractTtmlFromAppleResponse(string body){
+  try{
+   var rootObj=json.Deserialize<Dictionary<string,object>>(body);
+   object dataObj;
+   if(rootObj!=null&&rootObj.TryGetValue("data",out dataObj)){
+    var arr=dataObj as object[];
+    if(arr!=null&&arr.Length>0){
+     var first=arr[0] as Dictionary<string,object>;
+     object attrsObj;
+     if(first!=null&&first.TryGetValue("attributes",out attrsObj)){
+      var attrs=attrsObj as Dictionary<string,object>;
+      if(attrs!=null)return Str(attrs,"ttml");
+     }
+    }
+   }
+  }catch{}
+  return "";
+ }
+ async Task<Dictionary<string,object>> FetchFromLrcLibAsync(string title,string artist,string album,double seconds){
+  if(String.IsNullOrWhiteSpace(title)||String.IsNullOrWhiteSpace(artist))return null;
+  var serializer=new JavaScriptSerializer(){MaxJsonLength=int.MaxValue};
+  try{
+   string qs="track_name="+Uri.EscapeDataString(title.Trim())+"&artist_name="+Uri.EscapeDataString(artist.Trim());
+   if(!String.IsNullOrWhiteSpace(album)&&!album.Equals("Unknown album",StringComparison.OrdinalIgnoreCase))
+    qs+="&album_name="+Uri.EscapeDataString(album.Trim());
+   if(seconds>1)qs+="&duration="+((int)Math.Round(seconds)).ToString(CultureInfo.InvariantCulture);
+   using(var resp=await sharedHttp.GetAsync("https://lrclib.net/api/get?"+qs)){
+    if(resp.IsSuccessStatusCode){
+     string text=await resp.Content.ReadAsStringAsync();
+     var d=serializer.Deserialize<Dictionary<string,object>>(text);
+     if(d!=null&&(!String.IsNullOrWhiteSpace(Str(d,"syncedLyrics"))||!String.IsNullOrWhiteSpace(Str(d,"plainLyrics"))))return d;
+    }
+   }
+  }catch{}
+  try{
+   string qs="track_name="+Uri.EscapeDataString(title.Trim())+"&artist_name="+Uri.EscapeDataString(artist.Trim());
+   using(var resp=await sharedHttp.GetAsync("https://lrclib.net/api/search?"+qs)){
+    if(resp.IsSuccessStatusCode){
+     string text=await resp.Content.ReadAsStringAsync();
+     var arr=serializer.DeserializeObject(text) as object[];
+     if(arr!=null){
+      Dictionary<string,object> plainFallback=null;
+      foreach(object item in arr){
+       var d=item as Dictionary<string,object>;
+       if(d==null)continue;
+       if(!String.IsNullOrWhiteSpace(Str(d,"syncedLyrics")))return d;
+       if(plainFallback==null&&!String.IsNullOrWhiteSpace(Str(d,"plainLyrics")))plainFallback=d;
+      }
+      if(plainFallback!=null)return plainFallback;
+     }
+    }
+   }
+  }catch{}
+  return null;
+ }
+ async Task FetchLyricsAsync(Dictionary<string,object> m){
+  string reqId=Str(m,"id");
+  string trackKey=Str(m,"trackKey");
+  string songId=Str(m,"song");
+  string storefront=Str(m,"storefront","us").Trim().ToLowerInvariant();
+  if(!Regex.IsMatch(storefront,"^[a-z]{2}$"))storefront="us";
+  string title=Str(m,"title"),artist=Str(m,"artist"),album=Str(m,"album");
+  double seconds=Num(m,"seconds",0);
+
+  string cacheKey="lyrics_"+(String.IsNullOrEmpty(songId)?trackKey:songId);
+  string cachedJson=await Task.Run(()=>ReadCacheEntry(cacheKey));
+  if(!String.IsNullOrEmpty(cachedJson)){
+   try{
+    var cachedObj=json.Deserialize<Dictionary<string,object>>(cachedJson);
+    if(cachedObj!=null){
+     cachedObj["kind"]="lyricsData";
+     cachedObj["id"]=reqId;
+     cachedObj["trackKey"]=trackKey;
+     cachedObj["cached"]=true;
+     Send(cachedObj);
+     return;
+    }
+   }catch{}
+  }
+
+  List<LyricLineItem> lines=null;
+  bool isSynced=false;
+  string source="";
+
+  // 1) Try Apple Music TTML (syllable-lyrics then standard lyrics) when web session exists
+  AppleWebSession session=LoadAppleWebSession();
+  if(session!=null&&Regex.IsMatch(songId??"","^[0-9]+$")){
+   string[] paths={
+    "/v1/catalog/"+storefront+"/songs/"+songId+"/syllable-lyrics",
+    "/v1/catalog/"+storefront+"/songs/"+songId+"/lyrics"
+   };
+   foreach(string path in paths){
+    var reply=await RunWebGetAsync(path,session);
+    if(!reply.Ok)continue;
+    UpdateAppleWebDeveloperToken(session.MediaUserToken,reply.DeveloperToken);
+    string ttml=ExtractTtmlFromAppleResponse(reply.Body);
+    if(!String.IsNullOrEmpty(ttml)){
+     bool syncedFlag;
+     var parsed=ParseTtml(ttml,out syncedFlag);
+     if(parsed.Count>0){
+      lines=parsed;isSynced=syncedFlag;source="Apple Music";
+      break;
+     }
+    }
+   }
+  }
+
+  // 2) Fallback to LRCLIB (exact match then search)
+  if(lines==null||lines.Count==0){
+   var lrcMatch=await FetchFromLrcLibAsync(title,artist,album,seconds);
+   if(lrcMatch!=null){
+    string syncedRaw=Str(lrcMatch,"syncedLyrics");
+    if(!String.IsNullOrWhiteSpace(syncedRaw)){
+     var parsed=ParseLrcText(syncedRaw);
+     if(parsed.Count>0){lines=parsed;isSynced=true;source="LRCLIB";}
+    }
+    if(lines==null||lines.Count==0){
+     string plainRaw=Str(lrcMatch,"plainLyrics");
+     if(!String.IsNullOrWhiteSpace(plainRaw)){
+      var plainList=new List<LyricLineItem>();
+      foreach(string rawLine in plainRaw.Split(new[]{"\r\n","\n"},StringSplitOptions.None)){
+       string trimmed=rawLine.Trim();
+       if(trimmed.Length>0)plainList.Add(new LyricLineItem{startMs=-1,endMs=-1,text=trimmed});
+      }
+      if(plainList.Count>0){lines=plainList;isSynced=false;source="LRCLIB";}
+     }
+    }
+   }
+  }
+
+  if(lines!=null&&lines.Count>0){
+   var payload=new Dictionary<string,object>{
+    {"lines",lines},
+    {"isSynced",isSynced},
+    {"source",source}
+   };
+   string toSave=json.Serialize(payload);
+   await Task.Run(()=>WriteCacheEntry(cacheKey,toSave));
+   Send(new{kind="lyricsData",id=reqId,trackKey=trackKey,lines=lines,isSynced=isSynced,source=source,cached=false});
+  }else{
+   Send(new{kind="lyricsData",id=reqId,trackKey=trackKey,lines=new object[0],isSynced=false,source="",cached=false});
+  }
+ }
+
  async Task AppleRequest(string request){
   var m=json.Deserialize<Dictionary<string,object>>(request);
   var cmd=Str(m,"cmd");
   if(cmd=="connect"){await StartAppleWebLogin();return;}
   if(cmd=="forget"){DisconnectAppleWeb();return;}
+  if(cmd=="accountInfo"){await SendAccountInfo();return;}
+  if(cmd=="lyrics"){await FetchLyricsAsync(m);return;}
   if(cmd=="nativeStatus"){await RefreshNativeStatus();return;}
   if(cmd=="nativeLogin"){await StartNativeLogin(Str(m,"username"),Str(m,"password"));return;}
   if(cmd=="nativeLoginCode"){SendNativeLoginCode(Str(m,"code"));return;}

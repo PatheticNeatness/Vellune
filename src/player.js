@@ -1,0 +1,1781 @@
+'use strict';
+
+let page = 'library', sub = '', shown = [], current = '', toastTimer = 0;
+let ctx, bands, pre, audioDry, audioWet, audioComp, audioWidth;
+let limit = 100, scanning = false;
+let navHistory = [], navPos = -1, suppressHistory = false;
+
+const save = () => send('save:' + JSON.stringify(S));
+const track = () => db.get(current);
+function note(text, ms = 3200) {
+  clearTimeout(toastTimer);
+  const el = $('toast');
+  el.hidden = false;
+  el.textContent = text;
+  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+// ---- Navigation Stack (Back / Forward) ----
+function pushNavState(p, s, tab, detailSnap) {
+  if (suppressHistory) return;
+  const entry = { page: p, sub: s, libraryTab: tab, detail: detailSnap ? Object.assign({}, detailSnap) : null };
+  const top = navHistory[navPos];
+  if (top && top.page === entry.page && top.sub === entry.sub && (p !== 'library' || top.libraryTab === entry.libraryTab)) return;
+  navHistory = navHistory.slice(0, navPos + 1);
+  navHistory.push(entry);
+  if (navHistory.length > 40) navHistory.shift();
+  navPos = navHistory.length - 1;
+  updateNavArrows();
+}
+function updateNavArrows() {
+  if ($('navBack')) $('navBack').disabled = navPos <= 0;
+  if ($('navFwd')) $('navFwd').disabled = navPos >= navHistory.length - 1;
+}
+function restoreNavEntry(e) {
+  if (!e) return;
+  suppressHistory = true;
+  page = e.page;
+  sub = e.sub || '';
+  if (e.libraryTab) libraryTab = e.libraryTab;
+  if (e.detail) activeDetail = e.detail;
+  $('q').value = '';
+  limit = 100;
+  $('view').scrollTop = 0;
+  render();
+  suppressHistory = false;
+  updateNavArrows();
+}
+function navBack() { if (navPos > 0) { navPos--; restoreNavEntry(navHistory[navPos]); } }
+function navForward() { if (navPos < navHistory.length - 1) { navPos++; restoreNavEntry(navHistory[navPos]); } }
+
+function go(p, s = '') {
+  page = p;
+  sub = s;
+  if (p !== 'amsearch') $('q').value = '';
+  limit = 100;
+  $('view').scrollTop = 0;
+  pushNavState(p, s, libraryTab, ['amPlaylist', 'albumDetail', 'artistDetail'].includes(p) ? activeDetail : null);
+  render();
+}
+function setLibraryTab(tab) {
+  libraryTab = tab;
+  page = 'library';
+  sub = '';
+  limit = 100;
+  $('view').scrollTop = 0;
+  pushNavState('library', '', tab, null);
+  render();
+}
+
+// ---- Sidebar Navigation ----
+const navNames = {
+  library: 'Library',
+  songs: 'Songs',
+  album: 'Albums',
+  artist: 'Artists',
+  heart: 'Favorites',
+  recent: 'Recently played',
+  downloads: 'Downloads',
+  apple: 'Apple Music',
+  queue: 'Play queue'
+};
+
+function allLibrarySongs() {
+  const raw = [...db.values()].filter(t => !t.apple || t.inLibrary);
+  return deduplicateTracks(raw);
+}
+function buildUnifiedAlbums() {
+  const map = new Map();
+  for (const aItem of amAlbums) {
+    const key = (aItem.title + '||' + aItem.artist).toLowerCase();
+    map.set(key, Object.assign({}, aItem));
+  }
+  for (const t of allLibrarySongs()) {
+    const title = t.album || 'Unknown album';
+    const artist = t.artist || 'Unknown artist';
+    const key = (title + '||' + artist).toLowerCase();
+    const existing = map.get(key);
+    if (existing) {
+      existing._tracks = (existing._tracks || 0) + 1;
+      if (getDownloadedTrack(t)) existing._dl = (existing._dl || 0) + 1;
+      if (!existing.image && t.image) existing.image = t.image;
+      if (!existing._coverTrack && t.cover) existing._coverTrack = t;
+    } else {
+      map.set(key, {
+        id: t.albumId || ('local:' + title),
+        title, artist, artistId: t.artistId || '',
+        image: t.image || '', _coverTrack: t.cover ? t : null,
+        isLocalOnly: !t.albumId, _tracks: 1,
+        _dl: getDownloadedTrack(t) ? 1 : 0, audioTraits: t.audioTraits || []
+      });
+    }
+  }
+  return [...map.values()];
+}
+function buildUnifiedArtists() {
+  const map = new Map();
+  for (const ar of amArtists) {
+    const key = (ar.name || '').toLowerCase();
+    if (!key) continue;
+    map.set(key, Object.assign({ _tracks: 0, _albums: new Set() }, ar));
+  }
+  for (const t of allLibrarySongs()) {
+    const name = t.artist || 'Unknown artist';
+    const key = name.toLowerCase();
+    let entry = map.get(key);
+    if (!entry) {
+      entry = { id: t.artistId || '', name, image: t.image || '', _coverTrack: t.cover ? t : null, _tracks: 0, _albums: new Set() };
+      map.set(key, entry);
+    }
+    entry._tracks++;
+    if (t.album) entry._albums.add(t.album.toLowerCase());
+    if (!entry.image && t.image) entry.image = t.image;
+    if (!entry._coverTrack && t.cover) entry._coverTrack = t;
+    if (!entry.id && t.artistId) entry.id = t.artistId;
+  }
+  return [...map.values()].map(x => ({
+    id: x.id, name: x.name, image: x.image, _coverTrack: x._coverTrack,
+    trackCount: x._tracks, albumCount: x._albums ? x._albums.size : 0
+  }));
+}
+
+function nav() {
+  const songCount = allLibrarySongs().length;
+  const dlCount = downloadedBySong.size;
+  $('nav').innerHTML =
+    btn('library', 'Library', "go('library')", page === 'library' ? 'active' : '', 'Library') +
+    btn('songs', 'Songs', "go('songs')", page === 'songs' ? 'active' : '', 'Songs<span class="nav-badge">' + (songCount || '') + '</span>') +
+    btn('album', 'Albums', "go('album')", page === 'album' || page === 'albumDetail' ? 'active' : '', 'Albums') +
+    btn('artist', 'Artists', "go('artist')", page === 'artist' || page === 'artistDetail' ? 'active' : '', 'Artists') +
+    '<small>Collection</small>' +
+    btn('heart', 'Favorites', "go('heart')", page === 'heart' ? 'active' : '', 'Favorites<span class="nav-badge">' + (S.fav.length || '') + '</span>') +
+    btn('recent', 'Recently played', "go('recent')", page === 'recent' ? 'active' : '', 'Recently played') +
+    btn('download', 'Downloads', "go('downloads')", page === 'downloads' ? 'active' : '', 'Downloads<span class="nav-badge">' + (dlCount || '') + '</span>') +
+    btn('apple', 'Apple Music', "go('apple')", page === 'apple' || page === 'amsearch' ? 'active' : '', 'Apple Music');
+
+  const localListsHtml = S.lists.map((l, i) => {
+    const first = l.ids.map(id => db.get(id)).find(Boolean);
+    const thumb = first ? (trackArtSrc(first, 80) ? '<img class="pl-nav-art" src="' + esc(trackArtSrc(first, 80)) + '">' : '<span class="pl-nav-art">' + icon('list') + '</span>') : '<span class="pl-nav-art">' + icon('list') + '</span>';
+    return '<button class="pl-nav-btn ' + (page === i ? 'active' : '') + '" title="' + esc(l.name) + '" onclick="go(' + i + ')">' +
+      thumb + '<span class="cut">' + esc(l.name) + '</span><span class="pl-nav-meta"><span class="nav-badge">' + l.ids.length + '</span></span></button>';
+  }).join('');
+
+  const amListsHtml = amLists.map((l, i) => {
+    const name = l.attributes?.name || 'Playlist';
+    const cached = amPlaylistCache.get(l.id);
+    const artUrl = l.attributes?.artwork?.url || l._art || cached?.artwork || '';
+    const thumbSrc = imgUrl(artUrl, 80);
+    const thumb = thumbSrc ? '<img class="pl-nav-art" src="' + esc(thumbSrc) + '">' : '<span class="pl-nav-art">' + icon('list') + '</span>';
+    const counts = cached ? collectionDownloadCounts(cached.tracks) : null;
+    const allSavedFromMeta = !counts && Array.isArray(l._songIds) && l._songIds.length > 0 && l._songIds.every(sid => downloadedBySong.has(String(sid)));
+    const isAct = page === 'amPlaylist' && activeDetail && activeDetail.id === l.id;
+    const countLabel = cached ? cached.tracks.length : (l._count != null ? l._count : '');
+    return '<button class="pl-nav-btn ' + (isAct ? 'active' : '') + '" title="' + esc(name) + '" onclick="openAMPlaylist(' + i + ')">' +
+      thumb + '<span class="cut">' + esc(name) + '</span><span class="pl-nav-meta">' +
+      ((counts && counts.allDone) || allSavedFromMeta ? '<span class="pl-dl-dot" title="All songs downloaded">' + icon('dlDone') + '</span>' : '') +
+      (countLabel !== '' ? '<span class="nav-badge">' + countLabel + '</span>' : '') +
+      '</span></button>';
+  }).join('');
+
+  $('lists').innerHTML = localListsHtml + amListsHtml;
+
+  const dotCls = connected && native.signedIn ? 'ok' : (connected || native.signedIn) ? 'warn' : '';
+  $('bottom').innerHTML =
+    '<button class="' + (page === 'settings' ? 'active' : '') + '" onclick="openSettings()">' +
+    icon('settings') + '<span>Settings</span><span class="status-dot ' + dotCls + '" title="' +
+    (connected && native.signedIn ? 'Apple Music & FairPlay connected' : connected ? 'Apple Music connected' : 'Open Settings') + '"></span></button>';
+}
+
+// ---- Track Row Renderer ----
+function row(t, i, opts = {}) {
+  const active = page === 'queue' ? (S.idx === i && !$('q').value) : (t.id === current);
+  const playingNow = active && !media().paused;
+  const idxHtml = active
+    ? '<span class="eq-bars ' + (playingNow ? 'anim' : '') + '"><i></i><i></i><i></i></span>'
+    : '<span>' + (opts.trackNum ? (t.trackNumber || (i + 1)) : (i + 1)) + '</span>';
+  const hideAlbum = !!opts.hideAlbum;
+  const artistClick = t.artist && t.artist.toLowerCase() !== 'unknown artist'
+    ? 'event.stopPropagation();openArtistForTrack(shown[' + i + '])' : '';
+  const albumClick = t.album && t.album.toLowerCase() !== 'unknown album'
+    ? 'event.stopPropagation();openAlbumForTrack(shown[' + i + '])' : '';
+  return '<div class="row ' + (active ? 'playing' : '') + (hideAlbum ? ' no-album' : '') + (opts.dimmed ? ' dimmed' : '') + '" ' +
+    'onclick="playAt(' + i + ')" oncontextmenu="event.preventDefault();options(event,' + i + ')">' +
+    '<span class="row-idx">' + idxHtml + '</span>' +
+    '<div class="left">' + (opts.hideArt ? '' : artHtml(t, 120)) +
+    '<div class="cut"><div class="row-title-line"><b class="cut">' + esc(t.title) + '</b>' + (t.explicit ? '<span class="explicit-tag">E</span>' : '') + '</div>' +
+    '<span class="by ' + (artistClick ? 'link-text' : '') + '"' + (artistClick ? ' onclick="' + artistClick + '"' : '') + '>' + esc(t.artist) + '</span></div></div>' +
+    (hideAlbum ? '' : '<span class="cut ' + (albumClick ? 'link-text' : '') + '"' + (albumClick ? ' onclick="' + albumClick + '"' : '') + '>' + esc(t.album) + '</span>') +
+    trackDownloadCellHtml(t, i) +
+    btn('heart', 'Favorite', 'event.stopPropagation();favorite(shown[' + i + '].id)', S.fav.includes(t.id) ? 'on' : '') +
+    '<span style="text-align:right;font-variant-numeric:tabular-nums">' + time(t.seconds) + '</span>' +
+    btn('more', 'Song options', 'event.stopPropagation();options(event,' + i + ')') +
+    '</div>';
+}
+
+function albumCardHtml(alb, onclickExpr) {
+  const src = alb.image ? imgUrl(alb.image, 360) : (alb._coverTrack ? '/art/' + alb._coverTrack.id + '?v=' + alb._coverTrack.stamp : '');
+  const isHiRes = Array.isArray(alb.audioTraits) && alb.audioTraits.includes('hi-res-lossless');
+  const isLossless = Array.isArray(alb.audioTraits) && alb.audioTraits.includes('lossless');
+  const year = alb.releaseDate ? String(alb.releaseDate).slice(0, 4) : '';
+  const subParts = [alb.artist, year, alb.trackCount ? alb.trackCount + ' tracks' : (alb._tracks ? alb._tracks + ' tracks' : '')].filter(Boolean);
+  return '<div class="group" onclick="' + onclickExpr + '"><div class="group-art-wrap">' +
+    (src ? '<img loading="lazy" class="art" src="' + esc(src) + '" alt="">' : '<div class="art">' + icon('album') + '</div>') +
+    (isHiRes ? '<span class="card-trait hires">Hi-Res</span>' : isLossless ? '<span class="card-trait">Lossless</span>' : '') +
+    (alb._dl > 0 ? '<span class="card-badge">' + icon('dlDone') + (alb._dl === alb._tracks ? '' : alb._dl) + '</span>' : '') +
+    '</div><b>' + esc(alb.title) + '</b><span class="by">' + esc(subParts.join(' · ')) + '</span></div>';
+}
+function artistCardHtml(ar, onclickExpr) {
+  const src = ar.image ? imgUrl(ar.image, 360) : (ar._coverTrack ? '/art/' + ar._coverTrack.id + '?v=' + ar._coverTrack.stamp : '');
+  const subText = ar.trackCount
+    ? ar.trackCount + ' song' + (ar.trackCount === 1 ? '' : 's') + (ar.albumCount ? ' · ' + ar.albumCount + ' album' + (ar.albumCount === 1 ? '' : 's') : '')
+    : (ar.genres && ar.genres[0] ? ar.genres[0] : 'Artist');
+  return '<div class="group artist-card" onclick="' + onclickExpr + '"><div class="group-art-wrap">' +
+    (src ? '<img loading="lazy" class="art" src="' + esc(src) + '" alt="">' : '<div class="art">' + icon('artist') + '</div>') +
+    '</div><b>' + esc(ar.name) + '</b><span class="by">' + esc(subText) + '</span></div>';
+}
+function downloadProgressHtml() {
+  const rows = Object.entries(downloads).filter(([, d]) => d.state === 'downloading' || d.state === 'queued');
+  if (!rows.length) return '';
+  return '<div class="settings-card" style="margin-bottom:16px"><h3>Active downloads (' + rows.length + ')</h3>' +
+    rows.map(([id, d]) => {
+      const pct = Math.round((d.progress || 0) * 100);
+      return '<div><div class="line"><b class="cut" style="font-size:13px">' + esc(d.title || id) + '</b><div class="spacer"></div><span class="by">' +
+        (d.state === 'queued' ? 'Queued' : pct + '%') + '</span></div><div class="progress"><span style="width:' + pct + '%"></span></div></div>';
+    }).join('') + '</div>';
+}
+
+// ---- Main View Renderer ----
+let currentAlbumsList = [], currentArtistsList = [];
+function filterAndSortTracks(rows, q) {
+  let out = rows.slice();
+  if (libraryFilter === 'downloaded') out = out.filter(t => !!getDownloadedTrack(t));
+  else if (libraryFilter === 'local') out = out.filter(t => !t.apple && !t.nativeLocal);
+  else if (libraryFilter === 'apple') out = out.filter(t => !!t.apple || !!t.nativeLocal);
+  if (q) out = out.filter(t => (t.title + ' ' + t.artist + ' ' + t.album).toLowerCase().includes(q));
+  if (S.sort === 'Newest') out.reverse();
+  else out.sort((x, y) => String(x[S.sort.toLowerCase()] || '').localeCompare(String(y[S.sort.toLowerCase()] || ''), undefined, { numeric: true }));
+  return out;
+}
+
+function render() {
+  nav();
+  const v = $('view');
+  const q = $('q').value.trim().toLowerCase();
+
+  // Settings View
+  if (page === 'settings') {
+    shown = [];
+    v.innerHTML = '<div class="view-inner">' + renderSettingsHtml() + '</div>';
+    return;
+  }
+
+  // Apple Music Hub View
+  if (page === 'apple') {
+    shown = [];
+    let buttons = connected
+      ? btn('sync', 'Sync library', 'syncAM(false)', 'primary', syncingLibrary ? 'Syncing…' : 'Sync library') +
+        btn('settings', 'Account & Settings', "openSettings('account')", 'secondary', 'Account & Settings')
+      : btn('apple', 'Connect Apple Music', 'setupAM()', 'primary', configured ? 'Reconnect Apple Music' : 'Connect Apple Music') +
+        btn('settings', 'Settings', "openSettings('account')", 'secondary', 'Settings');
+    let html = '<div id="hero"><div id="disc"></div><div class="cap">Vellune · Apple Music &amp; FairPlay</div><h1>Apple Music</h1>' +
+      '<p>' + esc(progress || (connected ? amSongs.length + ' library songs · ' + amAlbums.length + ' albums · ' + amLists.length + ' playlists' : 'Sign in to sync your Apple Music library, albums, artists, playlists, and lossless audio.')) + '</p>' +
+      '<div class="line">' + buttons + '</div></div>';
+
+    if (connected || amSongs.length || amLists.length) {
+      html += '<div class="line toolbar"><h2>Quick Access</h2><div class="spacer"></div>' +
+        '<span class="by">Last synced: ' + esc(formatRelative(amLibrarySyncedAt)) + '</span></div>' +
+        '<div class="line" style="flex-wrap:wrap">' +
+        btn('library', 'Open Library', "go('library')", 'tonal', 'Open Library') +
+        btn('songs', 'Library Songs', "go('songs')", 'secondary', 'Songs · ' + amSongs.length) +
+        btn('album', 'Library Albums', "go('album')", 'secondary', 'Albums · ' + amAlbums.length) +
+        btn('artist', 'Artists', "go('artist')", 'secondary', 'Artists') +
+        btn('download', 'Downloads', "go('downloads')", 'secondary', 'Downloads · ' + downloadedBySong.size) +
+        '</div>';
+      if (amLists.length) {
+        html += '<div class="line toolbar"><h2>Apple Music Playlists</h2></div><div class="groups">' +
+          amLists.map((l, i) => {
+            const cached = amPlaylistCache.get(l.id);
+            const artUrl = l.attributes?.artwork?.url || l._art || cached?.artwork || '';
+            const counts = cached ? collectionDownloadCounts(cached.tracks) : null;
+            return '<div class="group" onclick="openAMPlaylist(' + i + ')"><div class="group-art-wrap">' +
+              rawArtHtml(artUrl, 360, 'list') +
+              (counts && counts.saved > 0 ? '<span class="card-badge">' + icon('dlDone') + (counts.allDone ? '' : counts.saved + '/' + counts.total) + '</span>' : '') +
+              '</div><b>' + esc(l.attributes?.name || 'Playlist') + '</b>' +
+              '<span class="by">' + (cached ? cached.tracks.length + ' songs · Cached' : (l._count != null ? l._count + ' songs' : 'Apple Music playlist')) + '</span></div>';
+          }).join('') + '</div>';
+      }
+    } else {
+      html += '<div class="settings-card" style="margin-top:18px"><h3>Connect Apple Music</h3>' +
+        '<p class="muted">Sign in on Apple\'s web page for library, albums, artists, playlists, and synced lyrics, then sign in to Native FairPlay in Settings for Lossless / Hi-Res ALAC streaming and offline downloads into your Music\\Vellune folder.</p></div>';
+    }
+    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    return;
+  }
+
+  // Apple Music Catalog Search View
+  if (page === 'amsearch') {
+    const sRows = searchState.songs.map(id => db.get(id)).filter(Boolean);
+    shown = sRows;
+    currentAlbumsList = searchState.albums || [];
+    currentArtistsList = searchState.artists || [];
+    let html = '<div class="line toolbar"><h2>Apple Music Search · “' + esc(searchState.query) + '”</h2><div class="spacer"></div>' +
+      (sRows.length ? btn('play', 'Play songs', 'playAt(0)', 'primary', 'Play songs') : '') + '</div>';
+    if (searchState.loading) {
+      html += '<div id="empty">' + icon('search') + '<h3>Searching Apple Music…</h3><p>Fetching songs, albums, artists, and playlists.</p></div>';
+    } else if (!sRows.length && !currentAlbumsList.length && !currentArtistsList.length && !(searchState.playlists || []).length) {
+      html += '<div id="empty">' + icon('search') + '<h3>No Apple Music results</h3><p>Try a different artist, song, or album title.</p></div>';
+    } else {
+      if (currentArtistsList.length) {
+        html += '<div class="line toolbar"><h3>Artists</h3></div><div class="cards-carousel">' +
+          currentArtistsList.map((ar, i) => artistCardHtml(ar, 'openArtistDetail(currentArtistsList[' + i + '])')).join('') + '</div>';
+      }
+      if (currentAlbumsList.length) {
+        html += '<div class="line toolbar"><h3>Albums</h3></div><div class="cards-carousel">' +
+          currentAlbumsList.map((alb, i) => albumCardHtml(alb, 'openAlbumDetail(currentAlbumsList[' + i + '])')).join('') + '</div>';
+      }
+      if (sRows.length) {
+        html += '<div class="line toolbar"><h3>Songs</h3></div><div class="row labels"><span>#</span><span>Title</span><span>Album</span><span></span><span></span><span style="text-align:right">Time</span><span></span></div>' +
+          '<div id="rows">' + sRows.map((t, i) => row(t, i)).join('') + '</div>';
+      }
+      if (searchState.playlists && searchState.playlists.length) {
+        html += '<div class="line toolbar"><h3>Playlists</h3></div><div class="cards-carousel">' +
+          searchState.playlists.map((pl, i) => '<div class="group" onclick="openAMPlaylist(searchState.playlists[' + i + '])"><div class="group-art-wrap">' +
+            rawArtHtml(pl.attributes?.artwork?.url || '', 300, 'list') + '</div><b>' + esc(pl.attributes?.name || 'Playlist') + '</b>' +
+            '<span class="by">' + esc(pl.attributes?.curatorName || 'Apple Music') + '</span></div>').join('') + '</div>';
+      }
+    }
+    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    return;
+  }
+
+  // Apple Music Playlist Detail View (Cached!)
+  if (page === 'amPlaylist' && activeDetail && activeDetail.kind === 'amPlaylist') {
+    const d = activeDetail;
+    let rows = d.ids.map(id => db.get(id)).filter(Boolean);
+    if (q) rows = rows.filter(t => (t.title + ' ' + t.artist + ' ' + t.album).toLowerCase().includes(q));
+    shown = rows;
+    const dlCounts = collectionDownloadCounts(rows);
+    const heroArtSrc = imgUrl(d.artwork, 500);
+    let html = '<div class="detail-hero">' +
+      (heroArtSrc ? '<div class="detail-hero-bg" style="background-image:url(\'' + esc(heroArtSrc) + '\')"></div>' : '') +
+      '<div class="detail-hero-scrim"></div>' +
+      (heroArtSrc ? '<img class="hero-art" src="' + esc(heroArtSrc) + '" alt="">' : '<div class="hero-art">' + icon('list') + '</div>') +
+      '<div class="hero-info"><div class="hero-kind">' + (d.isLibrary ? 'Library Playlist' : 'Apple Music Playlist') + '</div>' +
+      '<h1>' + esc(d.name) + '</h1>' +
+      (d.description ? '<div class="muted" style="max-width:680px;margin:0">' + esc(d.description) + '</div>' : '') +
+      '<div class="hero-meta"><span>' + rows.length + (rows.length === 1 ? ' song' : ' songs') + ' · ' + formatTotalDuration(rows) + '</span>' +
+      (dlCounts.saved > 0 ? '<span class="trait-pill dl-pill">' + icon('dlDone') + (dlCounts.allDone ? 'All downloaded' : dlCounts.saved + ' / ' + dlCounts.total + ' downloaded') + '</span>' : '') +
+      (d.syncedAt ? '<span>· Cached ' + esc(formatRelative(d.syncedAt)) + '</span>' : '') +
+      '</div><div class="hero-actions">' +
+      (rows.length ? btn('play', 'Play', 'playAt(0)', 'primary', 'Play') + btn('shuffle', 'Shuffle', 'mix()', 'secondary', 'Shuffle') : '') +
+      (native.available && dlCounts.total > dlCounts.saved ? btn('download', 'Download playlist', "downloadCollection(shown,'playlist songs')", 'tonal', dlCounts.saved ? 'Download remaining (' + (dlCounts.total - dlCounts.saved) + ')' : 'Download all') : '') +
+      (connected ? btn('sync', 'Refresh playlist', 'openAMPlaylist(activeDetail.id,true)', 'secondary', d.syncing ? 'Syncing…' : 'Refresh') : '') +
+      '</div></div></div>';
+    if (d.loading && !rows.length) {
+      html += '<div id="empty">' + icon('list') + '<h3>Loading playlist…</h3><p>Fetching tracks from Apple Music and saving to cache.</p></div>';
+    } else if (!rows.length) {
+      html += '<div id="empty">' + icon('list') + '<h3>No songs in this playlist</h3><p>' + (q ? 'No tracks match your filter.' : 'This playlist currently has no playable tracks.') + '</p></div>';
+    } else {
+      html += '<div class="row labels"><span>#</span><span>Title</span><span>Album</span><span></span><span></span><span style="text-align:right">Time</span><span></span></div>' +
+        '<div id="rows">' + rows.slice(0, limit).map((t, i) => row(t, i)).join('') + '</div>';
+    }
+    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    return;
+  }
+
+  // Takt-Style Album Detail View (Requirement #7)
+  if (page === 'albumDetail' && activeDetail && activeDetail.kind === 'albumDetail') {
+    const d = activeDetail, alb = d.album;
+    const libTracks = d.ids.map(id => db.get(id)).filter(Boolean);
+    const libKeys = new Set(libTracks.map(t => t.song || t.title.toLowerCase()));
+    let rows = d.catalogIds ? d.catalogIds.map(id => db.get(id)).filter(Boolean) : libTracks;
+    if (q) rows = rows.filter(t => (t.title + ' ' + t.artist).toLowerCase().includes(q));
+    shown = rows;
+    const dlCounts = collectionDownloadCounts(rows);
+    const heroArtSrc = alb.image ? imgUrl(alb.image, 600) : (rows[0] ? trackArtSrc(rows[0], 600) : '');
+    const year = alb.releaseDate ? String(alb.releaseDate).slice(0, 4) : '';
+    const traits = Array.isArray(alb.audioTraits) ? alb.audioTraits : [];
+    const showCompleteBtn = connected && alb.isLibrary && !d.catalogIds && !alb.isSingle;
+    const multiDisc = new Set(rows.map(t => t.discNumber || 1)).size > 1;
+
+    let html = '<div class="detail-hero">' +
+      (heroArtSrc ? '<div class="detail-hero-bg" style="background-image:url(\'' + esc(heroArtSrc) + '\')"></div>' : '') +
+      '<div class="detail-hero-scrim"></div>' +
+      (heroArtSrc ? '<img class="hero-art" src="' + esc(heroArtSrc) + '" alt="">' : '<div class="hero-art">' + icon('album') + '</div>') +
+      '<div class="hero-info"><div class="hero-kind">' + (alb.isSingle ? 'Single' : 'Album') + '</div>' +
+      '<h1>' + esc(alb.title) + '</h1>' +
+      '<div class="hero-sub"><span class="link-text" onclick="openArtistDetail({id:activeDetail.album.artistId||\'\',name:activeDetail.album.artist||\'\'})">' + esc(alb.artist || 'Unknown Artist') + '</span></div>' +
+      '<div class="hero-meta">' +
+      [alb.genre, year, rows.length + (rows.length === 1 ? ' track' : ' tracks'), formatTotalDuration(rows)].filter(Boolean).map(x => '<span>' + esc(x) + '</span>').join('<span>·</span>') +
+      (traits.includes('hi-res-lossless') ? '<span class="trait-pill hires">Hi-Res Lossless</span>' : traits.includes('lossless') ? '<span class="trait-pill lossless">Lossless</span>' : '') +
+      (traits.includes('atmos') ? '<span class="trait-pill">Dolby Atmos</span>' : '') +
+      (dlCounts.saved > 0 ? '<span class="trait-pill dl-pill">' + icon('dlDone') + (dlCounts.allDone ? 'Downloaded' : dlCounts.saved + '/' + dlCounts.total) + '</span>' : '') +
+      '</div>' +
+      (alb.notes ? '<div class="muted" style="max-width:680px;margin:4px 0 0">' + esc(alb.notes) + '</div>' : '') +
+      '<div class="hero-actions">' +
+      (rows.length ? btn('play', 'Play album', 'playAt(0)', 'primary', 'Play') + btn('shuffle', 'Shuffle', 'mix()', 'secondary', 'Shuffle') : '') +
+      (native.available && dlCounts.total > dlCounts.saved ? btn('download', 'Download album', "downloadCollection(shown,'album tracks')", 'tonal', dlCounts.saved ? 'Download remaining' : 'Download album') : '') +
+      (showCompleteBtn ? btn('album', 'Show complete album', 'loadFullCatalogAlbum()', 'secondary', d.loadingFull ? 'Loading…' : 'Show complete album') : '') +
+      (!alb.isLocalOnly && connected ? btn('sync', 'Refresh album', 'openAlbumDetail(activeDetail.album,true)', 'secondary', d.syncing ? 'Syncing…' : 'Refresh') : '') +
+      '</div></div></div>';
+
+    if (d.loading && !rows.length) {
+      html += '<div id="empty">' + icon('album') + '<h3>Loading album…</h3></div>';
+    } else if (!rows.length) {
+      html += '<div id="empty">' + icon('album') + '<h3>No tracks available</h3></div>';
+    } else {
+      html += '<div class="row labels no-album"><span>#</span><span>Title</span><span></span><span></span><span style="text-align:right">Time</span><span></span></div><div id="rows">';
+      let lastDisc = 0;
+      rows.forEach((t, i) => {
+        const disc = t.discNumber || 1;
+        if (multiDisc && disc !== lastDisc) { html += '<div class="disc-divider">Disc ' + disc + '</div>'; lastDisc = disc; }
+        const notInLib = !!d.catalogIds && !libKeys.has(t.song || t.title.toLowerCase());
+        html += row(t, i, { hideAlbum: true, hideArt: true, trackNum: true, dimmed: notInLib });
+      });
+      html += '</div>';
+      if (alb.releaseDate || alb.recordLabel || alb.copyright) {
+        html += '<div class="album-footer">' +
+          [alb.releaseDate ? 'Released ' + alb.releaseDate : '', alb.recordLabel, alb.copyright].filter(Boolean).map(esc).join('<br>') +
+          '</div>';
+      }
+    }
+    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    return;
+  }
+
+  // Takt-Style Artist Detail View (Requirement #7)
+  if (page === 'artistDetail' && activeDetail && activeDetail.kind === 'artistDetail') {
+    const d = activeDetail, ar = d.artist;
+    if (d.showAllSongs) {
+      const allRows = d.allSongIds.map(id => db.get(id)).filter(Boolean);
+      shown = allRows;
+      let html = '<div class="line toolbar">' + btn('back', 'Back to artist', 'activeDetail.showAllSongs=false;render()', 'secondary', 'Back') +
+        '<h2>' + esc(ar.name) + ' · All Songs</h2><div class="spacer"></div>' +
+        (allRows.length ? btn('play', 'Play all', 'playAt(0)', 'primary', 'Play all') + btn('shuffle', 'Shuffle', 'mix()', 'secondary', 'Shuffle') : '') + '</div>';
+      if (d.allSongsLoading && !allRows.length) {
+        html += '<div id="empty">' + icon('songs') + '<h3>Loading all songs…</h3></div>';
+      } else {
+        html += '<div class="row labels"><span>#</span><span>Title</span><span>Album</span><span></span><span></span><span style="text-align:right">Time</span><span></span></div>' +
+          '<div id="rows">' + allRows.map((t, i) => row(t, i)).join('') + '</div>' +
+          (d.allSongsHasMore ? '<div style="text-align:center;margin:18px 0">' + btn('plus', 'Load more songs', 'loadArtistAllSongs(false)', 'secondary', d.allSongsLoading ? 'Loading…' : 'Load more songs') + '</div>' : '');
+      }
+      v.innerHTML = '<div class="view-inner">' + html + '</div>';
+      return;
+    }
+
+    const topTracks = d.topSongIds.map(id => db.get(id)).filter(Boolean);
+    const localTracks = d.localSongIds.map(id => db.get(id)).filter(Boolean);
+    const primaryTracks = topTracks.length ? topTracks : localTracks;
+    const visibleTop = d.showAllTop ? primaryTracks : primaryTracks.slice(0, 5);
+    shown = primaryTracks;
+    currentAlbumsList = d.albums || [];
+    const heroArtSrc = ar.image ? imgUrl(ar.image, 600) : (primaryTracks[0] ? trackArtSrc(primaryTracks[0], 600) : '');
+    const metaLine = [ar.genres?.slice(0, 2).join(' · '), ar.origin, ar.bornOrFormed].filter(Boolean).join(' · ');
+    const isGrid = ensureUiSettings().artistAlbumsGrid !== false;
+
+    let html = '<div class="detail-hero artist-hero">' +
+      (heroArtSrc ? '<div class="detail-hero-bg" style="background-image:url(\'' + esc(heroArtSrc) + '\')"></div>' : '') +
+      '<div class="detail-hero-scrim"></div>' +
+      (heroArtSrc ? '<img class="hero-art" src="' + esc(heroArtSrc) + '" alt="">' : '<div class="hero-art">' + icon('artist') + '</div>') +
+      '<div class="hero-info"><div class="hero-kind">Artist</div><h1>' + esc(ar.name) + '</h1>' +
+      (metaLine ? '<div class="hero-meta"><span>' + esc(metaLine) + '</span></div>' : '') +
+      '<div class="hero-actions">' +
+      (primaryTracks.length ? btn('play', 'Play top songs', 'playAt(0)', 'primary', topTracks.length ? 'Play Top Songs' : 'Play Songs') + btn('shuffle', 'Shuffle', 'mix()', 'secondary', 'Shuffle') : '') +
+      (connected && ar.id && /^\d+$/.test(String(ar.id)) ? btn('songs', 'All Songs', 'loadArtistAllSongs(true)', 'tonal', 'All Songs') : '') +
+      (connected ? btn('sync', 'Refresh artist', 'openArtistDetail(activeDetail.artist,true)', 'secondary', d.syncing ? 'Syncing…' : 'Refresh') : '') +
+      '</div></div></div>';
+
+    if (d.loading && !primaryTracks.length && !currentAlbumsList.length) {
+      html += '<div id="empty">' + icon('artist') + '<h3>Loading artist…</h3></div>';
+    } else {
+      if (visibleTop.length) {
+        html += '<div class="line toolbar"><h2>' + (topTracks.length ? 'Top Songs' : 'Songs in Library') + '</h2><div class="spacer"></div>' +
+          (connected && ar.id && /^\d+$/.test(String(ar.id)) ? '<button class="secondary" onclick="loadArtistAllSongs(true)">All Songs</button>' : '') + '</div>' +
+          '<div id="rows">' + visibleTop.map((t, i) => row(t, i)).join('') + '</div>';
+        if (primaryTracks.length > 5) {
+          html += '<div style="margin:10px 0 6px">' + btn(d.showAllTop ? 'up' : 'down', 'Toggle top tracks', 'activeDetail.showAllTop=!activeDetail.showAllTop;render()', 'secondary', d.showAllTop ? 'Show less' : 'Show all ' + primaryTracks.length + ' top songs') + '</div>';
+        }
+      }
+
+      if (currentAlbumsList.length) {
+        html += '<div class="line toolbar"><h2>Albums &amp; Singles</h2><div class="spacer"></div>' +
+          btn(isGrid ? 'rows' : 'grid', 'Switch layout', "setUiOption('artistAlbumsGrid',!S.ui.artistAlbumsGrid);render()", 'icon-btn') + '</div>' +
+          '<div class="' + (isGrid ? 'groups' : 'cards-carousel') + '">' +
+          currentAlbumsList.map((alb, i) => albumCardHtml(alb, 'openAlbumDetail(currentAlbumsList[' + i + '])')).join('') + '</div>';
+      }
+
+      if (ar.bio || ar.origin || ar.bornOrFormed || (ar.genres && ar.genres.length)) {
+        html += '<div class="line toolbar"><h2>About ' + esc(ar.name) + '</h2></div><div class="about-card">' +
+          (ar.origin ? '<div class="kv-row"><span>Origin</span><span>' + esc(ar.origin) + '</span></div>' : '') +
+          (ar.bornOrFormed ? '<div class="kv-row"><span>Active / Born</span><span>' + esc(ar.bornOrFormed) + '</span></div>' : '') +
+          (ar.genres && ar.genres.length ? '<div class="kv-row"><span>Genres</span><span>' + esc(ar.genres.join(', ')) + '</span></div>' : '') +
+          (ar.bio ? '<p class="' + (d.bioExpanded ? '' : 'clamped') + '" style="margin-top:10px">' + esc(ar.bio) + '</p>' +
+            (ar.bio.length > 260 ? '<button class="secondary" onclick="activeDetail.bioExpanded=!activeDetail.bioExpanded;render()">' + (d.bioExpanded ? 'Show less' : 'Read more') + '</button>' : '') : '') +
+          '</div>';
+      }
+    }
+    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    return;
+  }
+
+  // Unified Takt-Style Library Menu (Requirement #3)
+  if (page === 'library') {
+    const songsAll = allLibrarySongs();
+    const dlCounts = collectionDownloadCounts(songsAll);
+    let html = '<div class="line toolbar"><h2>Your Library</h2>' +
+      '<div class="seg-tabs" style="margin-left:10px">' +
+      [['songs', 'Songs'], ['albums', 'Albums'], ['artists', 'Artists'], ['playlists', 'Playlists']].map(([k, lbl]) =>
+        '<button class="' + (libraryTab === k ? 'active' : '') + '" onclick="setLibraryTab(\'' + k + '\')">' + lbl + '</button>'
+      ).join('') + '</div><div class="spacer"></div>' +
+      (connected ? btn('sync', 'Sync library', 'syncAM(false)', 'secondary', syncingLibrary ? 'Syncing…' : 'Sync') : '') +
+      '</div>';
+
+    if (libraryTab === 'songs') {
+      const rows = filterAndSortTracks(songsAll, q);
+      shown = rows;
+      html += '<div class="chip-row">' +
+        [['all', 'All (' + songsAll.length + ')'], ['downloaded', 'Downloaded (' + dlCounts.saved + ')'], ['apple', 'Apple Music'], ['local', 'Local files']].map(([k, lbl]) =>
+          '<button class="chip ' + (libraryFilter === k ? 'active' : '') + '" onclick="libraryFilter=\'' + k + '\';render()">' + lbl + '</button>'
+        ).join('') +
+        '<div class="spacer"></div>' +
+        (rows.length ? btn('play', 'Play', 'playAt(0)', 'primary', 'Play') + btn('shuffle', 'Shuffle', 'mix()', 'secondary', 'Shuffle') : '') +
+        (native.available && dlCounts.total > dlCounts.saved ? btn('download', 'Download all', "downloadCollection(shown,'library songs')", 'tonal', 'Download') : '') +
+        '<select aria-label="Sort tracks" onchange="S.sort=this.value;save();render()">' +
+        ['Title', 'Artist', 'Album', 'Newest'].map(o => '<option ' + (o === S.sort ? 'selected' : '') + '>' + o + '</option>').join('') + '</select></div>';
+      if (!rows.length) {
+        html += '<div id="empty">' + icon('songs') + '<h3>' + (q ? 'No matching songs' : 'No songs in this view') + '</h3>' +
+          '<p>' + (q ? 'Press Enter in the search bar to search Apple Music.' : 'Import local music folders or connect Apple Music to populate your library.') + '</p>' +
+          '<div class="line" style="justify-content:center">' + btn('folder', 'Add folder', "send('folder')", 'primary', 'Add folder') + btn('apple', 'Apple Music', "go('apple')", 'secondary', 'Connect Apple Music') + '</div></div>';
+      } else {
+        html += '<div class="row labels"><span>#</span><span>Title</span><span>Album</span><span></span><span></span><span style="text-align:right">Time</span><span></span></div>' +
+          '<div id="rows">' + rows.slice(0, limit).map((t, i) => row(t, i)).join('') + '</div>';
+      }
+    } else if (libraryTab === 'albums') {
+      shown = [];
+      let albums = buildUnifiedAlbums();
+      if (q) albums = albums.filter(x => (x.title + ' ' + x.artist).toLowerCase().includes(q));
+      albums.sort((x, y) => x.title.localeCompare(y.title));
+      currentAlbumsList = albums;
+      if (!albums.length) html += '<div id="empty">' + icon('album') + '<h3>No albums yet</h3><p>Sync Apple Music or import local folders to browse albums.</p></div>';
+      else html += '<div class="groups">' + albums.map((alb, i) => albumCardHtml(alb, 'openAlbumDetail(currentAlbumsList[' + i + '])')).join('') + '</div>';
+    } else if (libraryTab === 'artists') {
+      shown = [];
+      let artists = buildUnifiedArtists();
+      if (q) artists = artists.filter(x => x.name.toLowerCase().includes(q));
+      artists.sort((x, y) => x.name.localeCompare(y.name));
+      currentArtistsList = artists;
+      if (!artists.length) html += '<div id="empty">' + icon('artist') + '<h3>No artists yet</h3><p>Sync Apple Music or import local tracks to explore artists.</p></div>';
+      else html += '<div class="groups">' + artists.map((ar, i) => artistCardHtml(ar, 'openArtistDetail(currentArtistsList[' + i + '])')).join('') + '</div>';
+    } else {
+      shown = [];
+      html += '<div class="line" style="margin-bottom:14px">' + btn('plus', 'New local playlist', 'editList()', 'primary', 'New playlist') + '</div><div class="groups">' +
+        S.lists.map((l, i) => {
+          const first = l.ids.map(id => db.get(id)).find(Boolean);
+          return '<div class="group" onclick="go(' + i + ')"><div class="group-art-wrap">' + artHtml(first, 320, 'list') + '</div><b>' + esc(l.name) + '</b><span class="by">Local · ' + l.ids.length + ' tracks</span></div>';
+        }).join('') +
+        amLists.map((l, i) => {
+          const cached = amPlaylistCache.get(l.id);
+          const artUrl = l.attributes?.artwork?.url || l._art || cached?.artwork || '';
+          const counts = cached ? collectionDownloadCounts(cached.tracks) : null;
+          return '<div class="group" onclick="openAMPlaylist(' + i + ')"><div class="group-art-wrap">' + rawArtHtml(artUrl, 320, 'list') +
+            (counts && counts.saved > 0 ? '<span class="card-badge">' + icon('dlDone') + (counts.allDone ? '' : counts.saved + '/' + counts.total) + '</span>' : '') +
+            '</div><b>' + esc(l.attributes?.name || 'Playlist') + '</b><span class="by">Apple Music' + (cached ? ' · ' + cached.tracks.length + ' tracks' : '') + '</span></div>';
+        }).join('') + '</div>';
+    }
+    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    return;
+  }
+
+  // Albums Index View (Sidebar -> Albums)
+  if (page === 'album') {
+    shown = [];
+    let albums = buildUnifiedAlbums();
+    if (q) albums = albums.filter(x => (x.title + ' ' + x.artist).toLowerCase().includes(q));
+    albums.sort((x, y) => x.title.localeCompare(y.title));
+    currentAlbumsList = albums;
+    let html = '<div class="line toolbar"><h2>Albums</h2><span class="by" style="margin-left:6px">' + albums.length + '</span><div class="spacer"></div>' +
+      (q ? btn('apple', 'Search Apple Music', "searchAM($('q').value.trim())", 'secondary', 'Search Apple Music') : '') + '</div>';
+    if (!albums.length) html += '<div id="empty">' + icon('album') + '<h3>No albums yet</h3><p>Connect Apple Music or add local folders to browse albums.</p></div>';
+    else html += '<div class="groups">' + albums.map((alb, i) => albumCardHtml(alb, 'openAlbumDetail(currentAlbumsList[' + i + '])')).join('') + '</div>';
+    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    return;
+  }
+
+  // Artists Index View (Sidebar -> Artists)
+  if (page === 'artist') {
+    shown = [];
+    let artists = buildUnifiedArtists();
+    if (q) artists = artists.filter(x => x.name.toLowerCase().includes(q));
+    artists.sort((x, y) => x.name.localeCompare(y.name));
+    currentArtistsList = artists;
+    let html = '<div class="line toolbar"><h2>Artists</h2><span class="by" style="margin-left:6px">' + artists.length + '</span><div class="spacer"></div>' +
+      (q ? btn('apple', 'Search Apple Music', "searchAM($('q').value.trim())", 'secondary', 'Search Apple Music') : '') + '</div>';
+    if (!artists.length) html += '<div id="empty">' + icon('artist') + '<h3>No artists yet</h3><p>Connect Apple Music or add local folders to explore artists.</p></div>';
+    else html += '<div class="groups">' + artists.map((ar, i) => artistCardHtml(ar, 'openArtistDetail(currentArtistsList[' + i + '])')).join('') + '</div>';
+    v.innerHTML = '<div class="view-inner">' + html + '</div>';
+    return;
+  }
+
+  // Standard Song List Views (Songs, Local Playlist, Favorites, Recent, Queue, Downloads)
+  const list = typeof page === 'number' ? S.lists[page] : null;
+  const downloadsList = [...db.values()].filter(t => t.nativeLocal).map(t => t.id);
+  const ordered = list?.ids || ({ downloads: downloadsList, heart: S.fav, recent: S.history, queue: S.queue })[page];
+  let rows = ordered ? ordered.map(id => db.get(id)).filter(Boolean) : allLibrarySongs();
+  if (q) rows = rows.filter(t => (t.title + ' ' + t.artist + ' ' + t.album).toLowerCase().includes(q));
+  if (!ordered) {
+    if (S.sort === 'Newest') rows.reverse();
+    else rows.sort((x, y) => String(x[S.sort.toLowerCase()] || '').localeCompare(String(y[S.sort.toLowerCase()] || ''), undefined, { numeric: true }));
+  }
+  shown = rows;
+  const title = list?.name || navNames[page] || 'Songs';
+  const count = rows.length;
+  const empty = !count && !q && page === 'songs';
+  const hero = page === 'songs' && !q;
+  const actions = btn('play', 'Play all', 'playAt(0)', 'primary', 'Play all') + btn('shuffle', 'Shuffle', 'mix()', 'secondary', 'Shuffle');
+
+  let html = '';
+  if (hero) {
+    const artistCount = new Set(rows.map(t => t.artist)).size;
+    const dlCounts = collectionDownloadCounts(rows);
+    html += '<div id="hero"><div id="disc"></div><div class="cap">Music Library</div><h1>Songs</h1><p>' +
+      (empty ? 'Bring your local lossless tracks and Apple Music library together.' :
+        count + ' song' + (count === 1 ? '' : 's') + ' · ' + artistCount + ' artist' + (artistCount === 1 ? '' : 's') +
+        (dlCounts.saved ? ' · ' + dlCounts.saved + ' downloaded offline' : '')) +
+      '</p><div class="line">' + (empty
+        ? btn('folder', 'Add folder', "send('folder')", 'primary', 'Add folder') + btn('apple', 'Connect Apple Music', "go('apple')", 'secondary', 'Apple Music')
+        : actions) + '</div></div>';
+  }
+  html += '<div class="line toolbar"><h2 class="cut">' + esc(q ? 'Results · ' + count : title) + '</h2><div class="spacer"></div>';
+  if (page === 'downloads') html += btn('folder', 'Open Music\\Vellune', "send('openDownloads')", 'secondary', 'Open Music\\Vellune');
+  if (q) html += btn('apple', 'Search Apple Music', "searchAM($('q').value.trim())", 'secondary', 'Search Apple Music');
+  if (list) html += btn('more', 'Playlist options', 'listOptions(event)', 'icon-btn');
+  if (count && !hero && !q) html += actions;
+  if (!ordered && count) {
+    html += '<select aria-label="Sort tracks" onchange="S.sort=this.value;save();render()">' +
+      ['Title', 'Artist', 'Album', 'Newest'].map(o => '<option ' + (o === S.sort ? 'selected' : '') + '>' + o + '</option>').join('') + '</select>';
+  }
+  html += '</div>';
+  if (page === 'downloads') html += downloadProgressHtml();
+  if (!count) {
+    html += '<div id="empty">' + icon(q ? 'search' : page === 'downloads' ? 'download' : 'songs') +
+      '<h3>' + (q ? 'No matching tracks' : empty ? 'No songs yet' : list ? 'This playlist is empty' : page === 'recent' ? 'No listening history' : page === 'queue' ? 'Your queue is empty' : page === 'heart' ? 'No favorites yet' : page === 'downloads' ? 'No downloads yet' : 'No music yet') + '</h3>' +
+      '<p>' + (q ? 'Press Enter in the search bar to search Apple Music.' : empty ? 'Add a local folder or connect Apple Music.' : list ? 'Use the ••• menu on any song to add it here.' : page === 'heart' ? 'Click the heart icon on a song to save it here.' : page === 'downloads' ? 'Click the download icon on any Apple Music track or playlist. Files are saved to Music\\Vellune and play offline.' : 'Play a song from your library to get started.') + '</p>' +
+      (empty ? btn('apple', 'Open Apple Music', "go('apple')", 'primary', 'Open Apple Music') : btn('library', 'Open Library', "go('library')", 'secondary', 'Browse Library')) + '</div>';
+  } else {
+    html += '<div class="row labels"><span>#</span><span>Title</span><span>Album</span><span></span><span></span><span style="text-align:right">Time</span><span></span></div>' +
+      '<div id="rows">' + rows.slice(0, limit).map((t, i) => row(t, i)).join('') + '</div>';
+  }
+  v.innerHTML = '<div class="view-inner">' + html + '</div>';
+}
+
+$('view').onscroll = () => {
+  const v = $('view');
+  if ($('rows') && limit < shown.length && v.scrollTop + v.clientHeight > v.scrollHeight - 360) {
+    const start = limit;
+    limit += 100;
+    const hideAlbum = page === 'albumDetail';
+    $('rows').insertAdjacentHTML('beforeend', shown.slice(start, limit).map((t, i) => row(t, i + start, { hideAlbum, hideArt: hideAlbum, trackNum: hideAlbum })).join(''));
+  }
+};
+
+// ---- Popups, Modals & Menus ----
+function popup(e, items) {
+  const m = $('menu');
+  m.replaceChildren();
+  items.forEach(item => {
+    if (item === '---') { const sep = document.createElement('div'); sep.className = 'menu-sep'; m.append(sep); return; }
+    const [text, fn, cls] = item;
+    const b = document.createElement('button');
+    b.textContent = text;
+    if (cls) b.className = cls;
+    b.onclick = () => { m.hidden = true; fn(); };
+    m.append(b);
+  });
+  m.hidden = false;
+  m.style.left = Math.min(e.clientX, innerWidth - m.offsetWidth - 10) + 'px';
+  m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 10) + 'px';
+}
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#menu')) $('menu').hidden = true; });
+function modal(title, body, kind = '') {
+  const d = $('modal');
+  if (d.open) d.close();
+  d.dataset.kind = kind;
+  d.innerHTML = '<div class="line"><h2 class="cut">' + esc(title) + '</h2><div class="spacer"></div>' + btn('close', 'Close', "$('modal').close()", 'icon-btn') + '</div>' + body;
+  d.showModal();
+}
+function confirmDo(title, msg, fn) {
+  modal(title, '<p>' + esc(msg) + '</p><div class="line"><button class="danger-btn" id="yes">Confirm</button><button class="secondary" onclick="$(\'modal\').close()">Cancel</button></div>');
+  $('yes').onclick = () => { $('modal').close(); fn(); };
+}
+function editList(id, rename = false) {
+  modal(rename ? 'Rename playlist' : 'New playlist', '<form id="create"><input required maxlength="70" id="name" placeholder="Playlist name"><button class="primary">Save playlist</button></form>');
+  $('name').value = rename ? S.lists[page].name : '';
+  $('name').focus();
+  $('create').onsubmit = e => {
+    e.preventDefault();
+    const name = $('name').value.trim(); if (!name) return;
+    if (rename) S.lists[page].name = name; else S.lists.push({ name, ids: id ? [id] : [] });
+    $('modal').close(); save();
+    if (id) { nav(); note('Saved to ' + name); } else go(rename ? page : S.lists.length - 1);
+  };
+}
+function listOptions(e) {
+  popup(e, [
+    ['Rename playlist', () => editList(null, true)],
+    '---',
+    ['Delete playlist', () => confirmDo('Delete playlist?', 'Your audio files stay safely on disk.', () => { S.lists.splice(page, 1); go('library'); save(); }), 'danger']
+  ]);
+}
+function favorite(id) {
+  if (!id) return;
+  S.fav = S.fav.includes(id) ? S.fav.filter(x => x !== id) : [id, ...S.fav];
+  save(); render(); player();
+}
+function options(e, i) {
+  const t = shown[i]; if (!t) return;
+  const id = t.id;
+  const dlEntry = getDownloadedTrack(t);
+  function add(pos) { S.queue.splice(pos, 0, id); save(); render(); note('Added to queue'); }
+  const items = [
+    ['Play next', () => add(S.idx + 1)],
+    ['Add to queue', () => add(S.queue.length)],
+    ['Add to local playlist', () => {
+      modal('Add to playlist', '<button class="choice" onclick="editList(\'' + id + '\')">＋ New playlist</button>' +
+        S.lists.map((l, idx) => '<button class="choice" data-list="' + idx + '"><span class="cut">' + esc(l.name) + '</span></button>').join(''));
+      $('modal').querySelectorAll('[data-list]').forEach(b => b.onclick = () => {
+        const l = S.lists[b.dataset.list]; if (!l.ids.includes(id)) l.ids.push(id);
+        save(); render(); $('modal').close(); note('Saved to ' + l.name);
+      });
+    }],
+    '---'
+  ];
+  if (t.artist && t.artist.toLowerCase() !== 'unknown artist') items.push(['Go to Artist', () => openArtistForTrack(t)]);
+  if (t.album && t.album.toLowerCase() !== 'unknown album') items.push(['Go to Album', () => openAlbumForTrack(t)]);
+  if (connected) items.push(['Search on Apple Music', () => searchAM(t.artist + ' ' + t.title)]);
+  items.push('---');
+  if (t.apple && !dlEntry && native.available) {
+    items.push(['Download Lossless (ALAC)', () => downloadSong(id, 'lossless')]);
+    items.push(['Download Hi-Res Lossless', () => downloadSong(id, 'hires')]);
+  }
+  if (dlEntry) {
+    items.push(['Show downloaded file in Explorer', () => send('show:' + dlEntry.id)]);
+    items.push(['Delete downloaded file', () => confirmDo('Delete download?', 'Delete the offline ALAC file for “' + t.title + '” from disk?', () => send('deleteDownload:' + dlEntry.id)), 'danger']);
+  } else if (!t.apple) {
+    items.push(['Show in Explorer', () => send('show:' + id)]);
+  }
+  if (typeof page === 'number') {
+    items.push(['Remove from playlist', () => { S.lists[page].ids = S.lists[page].ids.filter(x => x !== id); save(); render(); }, 'danger']);
+  }
+  if (page === 'queue' && !$('q').value && i !== S.idx) {
+    items.push(['Remove from queue', () => { S.queue.splice(i, 1); if (i < S.idx) S.idx--; save(); render(); }, 'danger']);
+  }
+  if (!t.apple && !t.nativeLocal) {
+    items.push(['Remove from library', () => scanning ? note('Wait for import to finish') : confirmDo('Remove song?', t.title + ' will stay on disk.', () => send('remove:' + id)), 'danger']);
+  }
+  popup(e, items);
+}
+
+// =========================================================================
+// TAKT OKLAB ARTWORK PALETTE + AMBIENT MESH BACKDROP + WAVY PROGRESS ENGINE
+// =========================================================================
+const DEFAULT_PALETTE = {
+  base: [18, 16, 26],
+  primary: [58, 36, 73],
+  secondary: [31, 53, 82],
+  accent: [90, 42, 62]
+};
+const paletteCache = new Map();
+let targetPalette = DEFAULT_PALETTE;
+let currentPalette = clonePalette(DEFAULT_PALETTE);
+let lastPaletteSrc = '';
+
+function clonePalette(p) {
+  return { base: p.base.slice(), primary: p.primary.slice(), secondary: p.secondary.slice(), accent: p.accent.slice() };
+}
+function lerpRgb(a3, b3, t) {
+  return [a3[0] + (b3[0] - a3[0]) * t, a3[1] + (b3[1] - a3[1]) * t, a3[2] + (b3[2] - a3[2]) * t];
+}
+function rgbaStr(rgb, alpha) {
+  return 'rgba(' + Math.round(rgb[0]) + ',' + Math.round(rgb[1]) + ',' + Math.round(rgb[2]) + ',' + alpha.toFixed(3) + ')';
+}
+// Direct port of Takt's OKLab quantization clustering from ArtworkPalette.kt
+function srgbToLinear(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+function linearToSrgb(c) { return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(Math.max(0, c), 1 / 2.4) - 0.055; }
+function rgbToOklab(r, g, b) {
+  const rl = srgbToLinear(r / 255), gl = srgbToLinear(g / 255), bl = srgbToLinear(b / 255);
+  const l = Math.cbrt(0.4122214708 * rl + 0.5363325363 * gl + 0.0514459929 * bl);
+  const m = Math.cbrt(0.2119034982 * rl + 0.6806995451 * gl + 0.1073969566 * bl);
+  const s = Math.cbrt(0.0883024619 * rl + 0.2817188376 * gl + 0.6299787005 * bl);
+  return [
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+  ];
+}
+function oklabToRgb(L, A, B) {
+  const l = Math.pow(L + 0.3963377774 * A + 0.2158037573 * B, 3);
+  const m = Math.pow(L - 0.1055613458 * A - 0.0638541728 * B, 3);
+  const s = Math.pow(L - 0.0894841775 * A - 1.2914855480 * B, 3);
+  let r = clamp(linearToSrgb(+4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s), 0, 1);
+  let g = clamp(linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s), 0, 1);
+  let b = clamp(linearToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s), 0, 1);
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const gain = Math.sqrt(0.18 / Math.max(lum, 0.18));
+  return [clamp(r * gain * 255, 0, 255), clamp(g * gain * 255, 0, 255), clamp(b * gain * 255, 0, 255)];
+}
+function extractPaletteFromImage(img) {
+  try {
+    const cv = document.createElement('canvas');
+    cv.width = 48; cv.height = 48;
+    const g = cv.getContext('2d', { willReadFrequently: true });
+    g.drawImage(img, 0, 0, 48, 48);
+    const data = g.getImageData(0, 0, 48, 48).data;
+    const bins = new Map();
+    let total = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 128) continue;
+      const [L, A, B] = rgbToOklab(data[i], data[i + 1], data[i + 2]);
+      const key = (Math.round(L * 18) << 16) | (Math.round((A + 0.5) * 18) << 8) | Math.round((B + 0.5) * 18);
+      let c = bins.get(key);
+      if (!c) { c = { count: 0, l: 0, a: 0, b: 0 }; bins.set(key, c); }
+      c.count++;
+      const f = 1 / c.count;
+      c.l += (L - c.l) * f; c.a += (A - c.a) * f; c.b += (B - c.b) * f;
+      total++;
+    }
+    if (!total) return DEFAULT_PALETTE;
+    const sorted = [...bins.values()].sort((x, y) => y.count - x.count);
+    const groups = [];
+    for (const cell of sorted) {
+      let best = null, bestD = Infinity;
+      for (const grp of groups) {
+        const dl = grp.l - cell.l, da = grp.a - cell.a, dbv = grp.b - cell.b;
+        const d2 = dl * dl + da * da + dbv * dbv;
+        if (d2 < bestD) { bestD = d2; best = grp; }
+      }
+      if (best && bestD < 0.01) {
+        best.count += cell.count;
+        const f = cell.count / best.count;
+        best.l += (cell.l - best.l) * f; best.a += (cell.a - best.a) * f; best.b += (cell.b - best.b) * f;
+      } else {
+        groups.push({ count: cell.count, l: cell.l, a: cell.a, b: cell.b });
+      }
+    }
+    groups.sort((x, y) => y.count - x.count);
+    const main = groups[0];
+    const tone = (cl, light) => {
+      const sc = Math.min(1, light / Math.max(cl.l, 0.001));
+      return oklabToRgb(light, cl.a * sc, cl.b * sc);
+    };
+    const light = clamp(main.l, 0.34, 0.50);
+    const sup = (idx, fallbackLight, lo, hi) => {
+      const fb = tone(main, fallbackLight);
+      const cl = groups[idx];
+      if (!cl) return fb;
+      const strength = Math.sqrt(Math.min(1, cl.count / (0.28 * total)));
+      return lerpRgb(fb, tone(cl, clamp(cl.l, lo, hi)), strength);
+    };
+    return {
+      base: tone(main, 0.13 + main.l * 0.07),
+      primary: tone(main, light),
+      secondary: sup(1, light * 0.78, 0.28, 0.48),
+      accent: sup(2, light + 0.04, 0.36, 0.52)
+    };
+  } catch {
+    return DEFAULT_PALETTE;
+  }
+}
+function updateArtworkPaletteForTrack(t) {
+  const src = trackArtSrc(t, 128);
+  if (src === lastPaletteSrc) return;
+  lastPaletteSrc = src;
+  if (!src) { targetPalette = DEFAULT_PALETTE; return; }
+  if (paletteCache.has(src)) { targetPalette = paletteCache.get(src); return; }
+  const im = new Image();
+  im.onload = () => {
+    const pal = extractPaletteFromImage(im);
+    paletteCache.set(src, pal);
+    if (lastPaletteSrc === src) targetPalette = pal;
+  };
+  im.onerror = () => { if (lastPaletteSrc === src) targetPalette = DEFAULT_PALETTE; };
+  im.src = src;
+}
+
+// Smooth 60fps Canvas Mesh + Wavy Progress Animation Loop
+let animRunning = false;
+function ensureAnimLoop() {
+  if (animRunning) return;
+  animRunning = true;
+  let lastTs = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastTs) / 1000);
+    lastTs = now;
+    const ease = Math.min(1, dt * 3.2);
+    currentPalette.base = lerpRgb(currentPalette.base, targetPalette.base, ease);
+    currentPalette.primary = lerpRgb(currentPalette.primary, targetPalette.primary, ease);
+    currentPalette.secondary = lerpRgb(currentPalette.secondary, targetPalette.secondary, ease);
+    currentPalette.accent = lerpRgb(currentPalette.accent, targetPalette.accent, ease);
+
+    const ui = ensureUiSettings();
+    drawMiniMesh(now, ui);
+    if (npOpen) {
+      drawNpMesh(now, ui);
+      drawNpProgress(now, ui);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+function resizeCanvas(cv) {
+  const r = cv.getBoundingClientRect();
+  const w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  return [w, h];
+}
+function drawMiniMesh(now, ui) {
+  const cv = $('miniMesh'); if (!cv) return;
+  const [w, h] = resizeCanvas(cv);
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  if (!ui.miniBackdrop || !track()) return;
+  const intensity = clamp((ui.miniIntensity || 78) / 100, 0.1, 1);
+  const animate = ui.animateBackdrop && !media().paused;
+  const t = animate ? now / 1000 : 1.4;
+  const pA = (t * Math.PI * 2) / 9.5;
+  const pB = (t * Math.PI * 2) / 13.8;
+  const pC = (t * Math.PI * 2) / 18.2;
+  const t1 = Math.sin(pA) * 0.5 + 0.5;
+  const t2 = Math.cos(pB) * 0.5 + 0.5;
+  const b1 = lerpRgb(currentPalette.primary, currentPalette.accent, t1 * 0.75);
+  const b2 = lerpRgb(currentPalette.secondary, currentPalette.primary, t2 * 0.7);
+  const grad = g.createLinearGradient(0, 0, w, 0);
+  grad.addColorStop(0, rgbaStr(lerpRgb(currentPalette.base, b1, 0.48), 0.75 * intensity));
+  grad.addColorStop(0.5, rgbaStr(lerpRgb(currentPalette.base, currentPalette.secondary, 0.3), 0.65 * intensity));
+  grad.addColorStop(1, rgbaStr(lerpRgb(currentPalette.base, b2, 0.45), 0.75 * intensity));
+  g.fillStyle = grad;
+  g.fillRect(0, 0, w, h);
+
+  const r1 = Math.max(w * 0.36, h * 1.6);
+  const c1x = w * (0.45 + 0.38 * Math.cos(pA)), c1y = h * (0.48 + 0.35 * Math.sin(pB));
+  const rg1 = g.createRadialGradient(c1x, c1y, 0, c1x, c1y, r1);
+  rg1.addColorStop(0, rgbaStr(b1, 0.78 * intensity));
+  rg1.addColorStop(1, rgbaStr(b1, 0));
+  g.fillStyle = rg1; g.fillRect(0, 0, w, h);
+
+  const r2 = Math.max(w * 0.32, h * 1.45);
+  const c2x = w * (0.55 - 0.36 * Math.sin(pC)), c2y = h * (0.52 - 0.32 * Math.cos(pA));
+  const rg2 = g.createRadialGradient(c2x, c2y, 0, c2x, c2y, r2);
+  rg2.addColorStop(0, rgbaStr(b2, 0.72 * intensity));
+  rg2.addColorStop(1, rgbaStr(b2, 0));
+  g.fillStyle = rg2; g.fillRect(0, 0, w, h);
+
+  g.fillStyle = 'rgba(10,9,14,0.22)';
+  g.fillRect(0, 0, w, h);
+}
+function drawNpMesh(now, ui) {
+  const cv = $('npMesh'); if (!cv) return;
+  const [w, h] = resizeCanvas(cv);
+  const g = cv.getContext('2d');
+  if (!ui.artworkBackdrop) {
+    g.fillStyle = '#111017';
+    g.fillRect(0, 0, w, h);
+    return;
+  }
+  const animate = ui.animateBackdrop;
+  const t = animate ? now / 1000 : 2.1;
+  // Exact Takt periods: 18s, 25s, 33s
+  const pA = (t * Math.PI * 2) / 18;
+  const pB = (t * Math.PI * 2) / 25;
+  const pC = (t * Math.PI * 2) / 33;
+  const t1 = Math.sin(pA) * 0.5 + 0.5;
+  const t2 = Math.sin(pB) * 0.5 + 0.5;
+  const t3 = Math.cos(pC) * 0.5 + 0.5;
+
+  const blob1 = lerpRgb(currentPalette.primary, currentPalette.accent, t1 * 0.65);
+  const blob2 = lerpRgb(currentPalette.secondary, currentPalette.primary, t2 * 0.65);
+  const blob3 = lerpRgb(currentPalette.accent, currentPalette.secondary, t3 * 0.65);
+  const topTint = lerpRgb(currentPalette.base, blob1, 0.36);
+  const botTint = lerpRgb(currentPalette.base, blob2, 0.24);
+
+  const bgGrad = g.createLinearGradient(0, 0, 0, h);
+  bgGrad.addColorStop(0, rgbaStr(topTint, 1));
+  bgGrad.addColorStop(0.5, rgbaStr(currentPalette.base, 1));
+  bgGrad.addColorStop(1, rgbaStr(botTint, 1));
+  g.fillStyle = bgGrad;
+  g.fillRect(0, 0, w, h);
+
+  const rad = Math.max(w, h) * 0.84;
+  const blobs = [
+    [w * (0.22 + 0.24 * Math.cos(pA)), h * (0.18 + 0.14 * Math.sin(pB)), rad, blob1, 0.88],
+    [w * (0.78 + 0.20 * Math.sin(pB)), h * (0.42 + 0.18 * Math.cos(pC)), rad * 0.95, blob2, 0.82],
+    [w * (0.35 + 0.30 * Math.sin(pC)), h * (0.76 + 0.14 * Math.cos(pA)), rad * 0.90, blob3, 0.72]
+  ];
+  for (const [cx, cy, r, col, alpha] of blobs) {
+    const rg = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+    rg.addColorStop(0, rgbaStr(col, alpha));
+    rg.addColorStop(1, rgbaStr(col, 0));
+    g.fillStyle = rg;
+    g.fillRect(0, 0, w, h);
+  }
+  const scrim = g.createLinearGradient(0, 0, 0, h);
+  scrim.addColorStop(0, 'rgba(0,0,0,0.16)');
+  scrim.addColorStop(0.5, 'rgba(0,0,0,0.22)');
+  scrim.addColorStop(1, 'rgba(0,0,0,0.44)');
+  g.fillStyle = scrim;
+  g.fillRect(0, 0, w, h);
+}
+
+// Smooth Wavy / Glow Progress Bar (Takt ProgressBars.kt inspired)
+let waveAmplitude = 0;
+function drawNpProgress(now, ui) {
+  const style = ui.progressStyle || 'wavy';
+  const wrap = $('npSeekWrap');
+  if (!wrap) return;
+  wrap.className = 'np-seek-wrap style-' + style;
+  if (style === 'slider') return;
+  const cv = $('npProgressCanvas'); if (!cv) return;
+  const [w, h] = resizeCanvas(cv);
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  const dur = media().duration || track()?.seconds || 0;
+  const cur = media().currentTime || 0;
+  const frac = dur > 0 ? clamp(cur / dur, 0, 1) : 0;
+  const playing = !media().paused;
+  const targetAmp = (style === 'wavy' && playing) ? 3.4 : 0;
+  waveAmplitude += (targetAmp - waveAmplitude) * 0.12;
+
+  const pad = 7;
+  const trackW = Math.max(1, w - pad * 2);
+  const midY = h / 2;
+  const fillX = pad + trackW * frac;
+
+  // Remaining track
+  g.lineCap = 'round';
+  g.lineWidth = 4;
+  g.strokeStyle = 'rgba(255,255,255,0.22)';
+  g.beginPath();
+  g.moveTo(fillX, midY);
+  g.lineTo(w - pad, midY);
+  g.stroke();
+
+  // Passed portion
+  if (style === 'glow') {
+    const grad = g.createLinearGradient(pad, 0, fillX, 0);
+    grad.addColorStop(0, rgbaStr(lerpRgb(currentPalette.accent, [255, 255, 255], 0.45), 0.9));
+    grad.addColorStop(1, '#ffffff');
+    g.save();
+    g.shadowColor = 'rgba(255,255,255,0.55)';
+    g.shadowBlur = playing ? 10 : 4;
+    g.strokeStyle = grad;
+    g.lineWidth = 5;
+    g.beginPath();
+    g.moveTo(pad, midY);
+    g.lineTo(fillX, midY);
+    g.stroke();
+    g.restore();
+  } else {
+    // Expressive Wavy sine line
+    const phase = (now / 1000) * 5.2;
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 3.8;
+    g.beginPath();
+    const steps = Math.max(2, Math.floor((fillX - pad) / 2.5));
+    for (let i = 0; i <= steps; i++) {
+      const px = pad + (fillX - pad) * (i / steps);
+      const edgeFade = Math.min(1, (px - pad) / 14, (fillX - px) / 14);
+      const py = midY + Math.sin(px * 0.14 - phase) * waveAmplitude * Math.max(0, edgeFade);
+      if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+    }
+    g.stroke();
+  }
+
+  // Crisp thumb pill
+  g.fillStyle = '#ffffff';
+  g.beginPath();
+  g.arc(fillX, midY, 6.2, 0, Math.PI * 2);
+  g.fill();
+}
+function refreshMeshPreferences() {
+  ensureUiSettings();
+  if ($('npLyricsScroll')) $('npLyricsScroll').classList.toggle('no-blur', !S.ui.lyricsBlur);
+}
+
+// =========================================================================
+// FULL-SCREEN NOW PLAYING + ANIMATED TAKT LYRICS SWITCH
+// =========================================================================
+let npOpen = false, npLyricsMode = false, npQueueOpen = false;
+let npLyricsData = null, npLyricsTrackKey = '', npLyricsLoading = false, npActiveLyricIdx = -1;
+let npLyricsBrowsing = false, npLyricsBrowseTimer = 0;
+
+function openNowPlaying(startWithLyrics = false) {
+  const t = track();
+  if (!t) return note('Play a song first');
+  npOpen = true;
+  document.body.classList.add('np-is-open');
+  const ov = $('npOverlay');
+  ov.classList.add('open');
+  ov.setAttribute('aria-hidden', 'false');
+  setNpLyricsMode(startWithLyrics, false);
+  refreshNowPlaying();
+  ensureAnimLoop();
+}
+function closeNowPlaying() {
+  if (!npOpen) return;
+  npOpen = false;
+  npQueueOpen = false;
+  document.body.classList.remove('np-is-open');
+  $('npQueueDrawer').classList.remove('open');
+  $('npOverlay').classList.remove('open');
+  $('npOverlay').setAttribute('aria-hidden', 'true');
+  if (appInfo.fullscreen) send('exitFullscreen');
+}
+function setNpLyricsMode(enabled, loadIfNeeded = true) {
+  npLyricsMode = !!enabled;
+  $('npOverlay').classList.toggle('lyrics-mode', npLyricsMode);
+  $('npLyricsToggle').classList.toggle('active', npLyricsMode);
+  if (npLyricsMode && loadIfNeeded) ensureLyricsLoaded();
+  refreshNpPills();
+}
+function toggleNpQueue() {
+  npQueueOpen = !npQueueOpen;
+  $('npQueueDrawer').classList.toggle('open', npQueueOpen);
+  $('npQueueToggle').classList.toggle('active', npQueueOpen);
+  if (npQueueOpen) renderNpQueue();
+}
+function updateNpFullscreenIcon() {
+  if ($('npFsToggle')) $('npFsToggle').innerHTML = icon(appInfo.fullscreen ? 'compress' : 'expand');
+}
+
+async function ensureLyricsLoaded() {
+  const t = track();
+  if (!t) return;
+  const key = t.song || t.id;
+  if (npLyricsTrackKey === key && (npLyricsData !== null || npLyricsLoading)) return;
+  npLyricsTrackKey = key;
+  npLyricsData = null;
+  npActiveLyricIdx = -1;
+  npLyricsLoading = true;
+  renderNpLyrics();
+  const data = await fetchLyricsForTrack(t);
+  if (npLyricsTrackKey !== key) return;
+  npLyricsLoading = false;
+  npLyricsData = data;
+  renderNpLyrics();
+  updateActiveLyricLine(true);
+}
+
+function renderNpLyrics() {
+  const t = track();
+  const banner = $('npLyricsBanner');
+  const scroll = $('npLyricsScroll');
+  if (!banner || !scroll) return;
+  scroll.classList.toggle('no-blur', !ensureUiSettings().lyricsBlur);
+  if (t) {
+    banner.innerHTML = artHtml(t, 140) +
+      '<div class="cut" style="flex:1"><b>' + esc(t.title) + '</b><span class="by" style="color:rgba(255,255,255,0.72)">' + esc(t.artist) + '</span></div>' +
+      (npLyricsData ? '<span class="np-pill" style="pointer-events:none">' + esc(npLyricsData.source + (npLyricsData.isSynced ? ' · Synced' : '')) + '</span>' : '') +
+      btn('heart', 'Favorite', 'favorite(current)', 'np-heart-btn' + (S.fav.includes(current) ? ' loved' : ''));
+  }
+  if (npLyricsLoading) {
+    scroll.innerHTML = '<div class="lyrics-empty">' + icon('lyrics') + '<h3>Loading synced lyrics…</h3><p style="color:rgba(255,255,255,0.62)">Checking cache, Apple Music &amp; LRCLIB</p></div>';
+    return;
+  }
+  if (!npLyricsData || !npLyricsData.lines || !npLyricsData.lines.length) {
+    scroll.innerHTML = '<div class="lyrics-empty">' + icon('lyrics') + '<h3>No lyrics available</h3>' +
+      '<p style="color:rgba(255,255,255,0.62)">No synced or plain lyrics were found for this track. Local tracks also support matching .lrc files.</p></div>';
+    return;
+  }
+  const synced = !!npLyricsData.isSynced;
+  scroll.innerHTML = npLyricsData.lines.map((line, idx) =>
+    '<button class="lyric-line' + (synced ? '' : ' plain') + '" data-lidx="' + idx + '" ' +
+    (synced && line.startMs >= 0 ? 'onclick="seekFromLyric(' + (line.startMs / 1000) + ')"' : '') + '>' +
+    esc(line.text || '♪') + '</button>'
+  ).join('') + '<div class="lyrics-source">Lyrics source: ' + esc(npLyricsData.source || 'Unknown') + (synced ? ' · Time-synced' : ' · Plain text') + '</div>';
+}
+
+function seekFromLyric(seconds) {
+  npLyricsBrowsing = false;
+  $('npLyricsScroll').classList.remove('browsing');
+  seekTo(seconds);
+  updateActiveLyricLine(true);
+}
+
+// Takt progressive distance blur + spring scale + smooth center scroll
+function updateActiveLyricLine(forceScroll = false) {
+  if (!npOpen || !npLyricsMode || !npLyricsData || !npLyricsData.isSynced) return;
+  const lines = npLyricsData.lines;
+  const posMs = (media().currentTime || 0) * 1000;
+  let active = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startMs >= 0 && lines[i].startMs <= posMs + 160) active = i;
+    else if (lines[i].startMs > posMs + 160) break;
+  }
+  if (active === npActiveLyricIdx && !forceScroll) return;
+  npActiveLyricIdx = active;
+  const scroll = $('npLyricsScroll');
+  if (!scroll) return;
+  const blurEnabled = !!ensureUiSettings().lyricsBlur;
+  const kids = scroll.querySelectorAll('.lyric-line');
+  kids.forEach((el, idx) => {
+    if (active < 0) {
+      el.classList.remove('active');
+      el.style.filter = '';
+      el.style.transform = '';
+      el.style.opacity = '';
+      return;
+    }
+    const dist = Math.abs(idx - active);
+    const isAct = dist === 0;
+    const isPast = idx < active;
+    el.classList.toggle('active', isAct);
+    if (isAct) {
+      el.style.filter = 'blur(0px)';
+      el.style.transform = 'scale(1)';
+      el.style.opacity = '1';
+    } else {
+      const blurPx = blurEnabled ? Math.min(dist * 1.55, 6.8) : 0;
+      const sc = dist === 1 ? 0.945 : 0.905;
+      const op = isPast ? Math.max(0.19, 0.44 - (dist - 1) * 0.07) : Math.max(0.26, 0.62 - (dist - 1) * 0.08);
+      el.style.filter = 'blur(' + blurPx.toFixed(1) + 'px)';
+      el.style.transform = 'scale(' + sc + ')';
+      el.style.opacity = op.toFixed(2);
+    }
+  });
+  if (active >= 0 && !npLyricsBrowsing && kids[active]) {
+    const targetTop = kids[active].offsetTop - scroll.clientHeight * 0.30;
+    scroll.scrollTo({ top: Math.max(0, targetTop), behavior: forceScroll ? 'auto' : 'smooth' });
+  }
+}
+
+// User manual scroll enters Takt browsing mode (smoothly removes blur) for 2.5s
+$('npLyricsScroll').addEventListener('wheel', () => {
+  if (!npLyricsMode) return;
+  npLyricsBrowsing = true;
+  $('npLyricsScroll').classList.add('browsing');
+  clearTimeout(npLyricsBrowseTimer);
+  npLyricsBrowseTimer = setTimeout(() => {
+    npLyricsBrowsing = false;
+    $('npLyricsScroll').classList.remove('browsing');
+    updateActiveLyricLine(true);
+  }, 2500);
+}, { passive: true });
+
+function renderNpQueue() {
+  const body = $('npQueueBody');
+  if (!body) return;
+  const upcoming = S.queue.map((id, i) => ({ t: db.get(id), i })).filter(x => x.t);
+  if (!upcoming.length) {
+    body.innerHTML = '<p class="muted" style="padding:18px;text-align:center">Queue is empty.</p>';
+    return;
+  }
+  body.innerHTML = upcoming.map(({ t, i }) =>
+    '<div class="np-q-row ' + (i === S.idx ? 'active' : '') + '" onclick="load(' + i + ')">' +
+    artHtml(t, 100) +
+    '<div class="cut" style="flex:1"><b class="cut" style="font-size:13px">' + esc(t.title) + '</b><span class="by" style="color:rgba(255,255,255,0.68)">' + esc(t.artist) + '</span></div>' +
+    (i === S.idx ? '<span class="eq-bars ' + (!media().paused ? 'anim' : '') + '"><i></i><i></i><i></i></span>' : '<span class="by">' + time(t.seconds) + '</span>') +
+    '</div>'
+  ).join('');
+}
+
+function refreshNpPills() {
+  const pills = $('npPills');
+  if (!pills) return;
+  const t = track();
+  if (!t) { pills.innerHTML = ''; return; }
+  const qBadge = qualityBadgeShort();
+  const eng = (t.apple && remote.quality?.output?.bitPerfect) ? 'Bit-perfect' : soundSummary();
+  const dlInfo = getTrackDownloadState(t);
+  pills.innerHTML =
+    '<button class="np-pill ' + (npLyricsMode ? 'active' : '') + '" onclick="setNpLyricsMode(!npLyricsMode)">' + icon('lyrics') + 'Lyrics</button>' +
+    '<button class="np-pill" onclick="openQualityInspector()">' + icon('wave') + esc(qBadge) + '</button>' +
+    '<button class="np-pill" onclick="closeNowPlaying();openSettings(\'audio\')">' + icon('eq') + esc(eng) + '</button>' +
+    (dlInfo.state === 'done'
+      ? '<span class="np-pill" style="color:var(--green);border-color:rgba(74,222,128,0.35);pointer-events:none">' + icon('dlDone') + 'Offline</span>'
+      : (t.apple && native.available ? '<button class="np-pill" onclick="downloadSong(current,S.downloadQuality||\'lossless\')">' + icon('download') + 'Download</button>' : ''));
+}
+
+function buildNpTransportHtml() {
+  const playing = !media().paused;
+  return btn('shuffle', 'Shuffle', 'toggleShuffle()', S.shuffle ? 'on' : '') +
+    btn('prev', 'Previous', 'previous()', 'np-skip') +
+    btn(playing ? 'pause' : 'play', playing ? 'Pause' : 'Play', 'toggle()', 'np-play' + (playing ? ' playing' : '')) +
+    btn('next', 'Next', 'next()', 'np-skip') +
+    btn('repeat', ['Repeat off', 'Repeat all', 'Repeat one'][S.repeat], 'S.repeat=(S.repeat+1)%3;save();player()', S.repeat ? 'on' : '', S.repeat === 2 ? '1' : '');
+}
+
+function refreshNowPlaying() {
+  const t = track();
+  if (!npOpen) return;
+  if (!t) { closeNowPlaying(); return; }
+  $('npOverlay').classList.toggle('is-playing', !media().paused);
+  const srcSub = getDownloadedTrack(t) ? 'Offline Lossless · Music\\Vellune' : t.apple ? 'Apple Music · Native FairPlay' : 'Local Library';
+  $('npSourceSub').textContent = srcSub;
+  $('npArt').innerHTML = artHtml(t, 800);
+  $('npTitle').textContent = t.title || 'Untitled';
+  const loved = S.fav.includes(current);
+  $('npHeart').className = 'np-heart-btn' + (loved ? ' loved' : '');
+  $('npHeart').innerHTML = icon('heart', loved);
+  $('npArtistBtn').innerHTML = '<span class="cut">' + esc(t.artist || 'Unknown artist') + '</span>' + icon('fwd');
+  $('npAlbumBtn').innerHTML = '<span class="cut">' + esc(t.album || '') + '</span>';
+  const tHtml = buildNpTransportHtml();
+  $('npTransport').innerHTML = tHtml;
+  $('npLyricsTransport').innerHTML = tHtml;
+  const locked = volumeLocked();
+  $('npMute').innerHTML = icon(locked ? 'volume' : (a.muted || !a.volume ? 'mute' : 'volume'));
+  $('npVol').disabled = locked;
+  $('npVol').value = locked ? 100 : S.vol;
+  paint($('npVol'));
+  refreshNpPills();
+  if (npLyricsMode) ensureLyricsLoaded();
+  if (npQueueOpen) renderNpQueue();
+  tick();
+}
+
+// ---- Bottom Docked Player & Tick ----
+function player() {
+  const t = track();
+  updateArtworkPaletteForTrack(t);
+  $('now').innerHTML = artHtml(t, 160) +
+    '<div class="cut" style="flex:1"><b class="cut">' + esc(t?.title || 'Nothing playing') + '</b>' +
+    '<span class="by cut">' + esc(t?.artist || 'Choose a song to play') + '</span></div>' +
+    (t ? btn('heart', 'Favorite', 'event.stopPropagation();favorite(current)', S.fav.includes(current) ? 'on' : '') : '');
+
+  const playing = !media().paused;
+  $('transport').innerHTML =
+    btn('shuffle', 'Shuffle', 'toggleShuffle()', S.shuffle ? 'on' : '') +
+    btn('prev', 'Previous', 'previous()') +
+    btn(playing ? 'pause' : 'play', playing ? 'Pause' : 'Play', 'toggle()', 'play-btn-morph' + (playing ? ' playing' : '')) +
+    btn('next', 'Next', 'next()') +
+    btn('repeat', ['Repeat off', 'Repeat all', 'Repeat one'][S.repeat], 'S.repeat=(S.repeat+1)%3;save();player()', S.repeat ? 'on' : '', S.repeat === 2 ? '1' : '');
+
+  const locked = volumeLocked();
+  $('mute').innerHTML = icon(locked ? 'volume' : (a.muted || !a.volume ? 'mute' : 'volume'));
+  $('vol').disabled = locked;
+  $('vol').value = locked ? 100 : S.vol;
+  paint($('vol'));
+
+  const mq = $('miniQuality');
+  if (t && (t.apple || t.nativeLocal)) {
+    mq.hidden = false;
+    mq.innerHTML = icon('wave') + '<span>' + esc(qualityBadgeShort()) + '</span>';
+  } else {
+    mq.hidden = true;
+  }
+
+  tick();
+  refreshNowPlaying();
+}
+function paint(el) { if (el) el.style.setProperty('--pct', (el.value / (el.max || 100) * 100) + '%'); }
+function tick() {
+  const cur = media().currentTime || 0;
+  const dur = media().duration || track()?.seconds || 0;
+  const sliderVal = dur ? 1000 * cur / dur : 0;
+  $('elapsed').textContent = time(cur);
+  $('total').textContent = time(dur);
+  $('seek').value = sliderVal;
+  paint($('seek'));
+
+  if (npOpen) {
+    $('npElapsed').textContent = time(cur);
+    $('npTotal').textContent = time(dur);
+    $('npSeek').value = sliderVal;
+    paint($('npSeek'));
+    $('npLyricsElapsed').textContent = time(cur);
+    $('npLyricsTotal').textContent = time(dur);
+    $('npLyricsSeek').value = sliderVal;
+    paint($('npLyricsSeek'));
+    if (npLyricsMode) updateActiveLyricLine(false);
+  }
+}
+
+// ---- Web Audio Local DSP Chain ----
+function applySound() {
+  const d = ensureSound(), cfg = dspConfig(), active = cfg.mode !== 'off';
+  if (ctx) {
+    audioDry.gain.value = active ? 0 : 1;
+    audioWet.gain.value = active ? 1 : 0;
+    if (active) {
+      pre.gain.value = Math.pow(10, cfg.preampDb / 20);
+      const aurora = cfg.mode === 'aurora';
+      bands.forEach((f, i) => {
+        const b = cfg.bands[i];
+        if (b) { f.frequency.value = b.frequency; f.Q.value = b.q; f.gain.value = b.gainDb; }
+        else f.gain.value = 0;
+      });
+      if (audioComp) {
+        audioComp.threshold.value = aurora ? -18 : 0;
+        audioComp.knee.value = aurora ? 18 : 0;
+        audioComp.ratio.value = aurora ? 1 + d.aurora.intensity * 0.02 : 1;
+        audioComp.attack.value = 0.005;
+        audioComp.release.value = 0.15;
+      }
+      const w = aurora ? cfg.width : 1, ka = 0.5 * (1 + w), kb = 0.5 * (1 - w);
+      audioWidth.ll.gain.value = ka; audioWidth.rr.gain.value = ka;
+      audioWidth.lr.gain.value = kb; audioWidth.rl.gain.value = kb;
+    }
+  }
+  scheduleNativeDsp();
+}
+function setup() {
+  if (!ctx) {
+    ctx = new AudioContext();
+    const src = ctx.createMediaElementSource(a);
+    audioDry = ctx.createGain(); audioDry.gain.value = 1; src.connect(audioDry); audioDry.connect(ctx.destination);
+    audioWet = ctx.createGain(); audioWet.gain.value = 0;
+    pre = ctx.createGain(); pre.gain.value = 1; src.connect(pre);
+    let prev = pre;
+    bands = SOUND_AURORA_BANDS.map(hz => {
+      const f = ctx.createBiquadFilter(); f.type = 'peaking'; f.frequency.value = hz; f.Q.value = 1.4; f.gain.value = 0;
+      prev.connect(f); prev = f; return f;
+    });
+    if (ctx.createDynamicsCompressor) {
+      audioComp = ctx.createDynamicsCompressor();
+      audioComp.threshold.value = 0; audioComp.knee.value = 0; audioComp.ratio.value = 1; audioComp.attack.value = 0.005; audioComp.release.value = 0.15;
+      prev.connect(audioComp); prev = audioComp;
+    }
+    const split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2), sumL = ctx.createGain(), sumR = ctx.createGain();
+    audioWidth = { ll: ctx.createGain(), lr: ctx.createGain(), rl: ctx.createGain(), rr: ctx.createGain() };
+    for (const g of [audioWidth.ll, audioWidth.lr, audioWidth.rl, audioWidth.rr, sumL, sumR]) {
+      g.channelCount = 1; g.channelCountMode = 'explicit'; g.channelInterpretation = 'discrete';
+    }
+    prev.connect(split);
+    split.connect(audioWidth.ll, 0); split.connect(audioWidth.rl, 0);
+    split.connect(audioWidth.lr, 1); split.connect(audioWidth.rr, 1);
+    audioWidth.ll.connect(sumL); audioWidth.lr.connect(sumL);
+    audioWidth.rl.connect(sumR); audioWidth.rr.connect(sumR);
+    sumL.connect(merge, 0, 0); sumR.connect(merge, 0, 1);
+    merge.connect(audioWet); audioWet.connect(ctx.destination);
+    applySound();
+  }
+  ctx.resume();
+}
+
+// ---- Playback Queue & Transport ----
+function randomize(start) {
+  for (let i = S.queue.length - 1; i > start; i--) {
+    const j = start + Math.floor(Math.random() * (i - start + 1));
+    [S.queue[i], S.queue[j]] = [S.queue[j], S.queue[i]];
+  }
+}
+function toggleShuffle() { S.shuffle = !S.shuffle; if (S.shuffle) randomize(S.idx + 1); player(); render(); save(); }
+function mix() { if (!shown.length) return; S.queue = shown.map(t => t.id); S.shuffle = true; randomize(0); load(0); }
+function playAt(i) {
+  if (page !== 'queue' || $('q').value) {
+    S.queue = shown.map(t => t.id);
+    if (S.shuffle) { S.queue.unshift(...S.queue.splice(i, 1)); randomize(1); i = 0; }
+  }
+  load(i);
+}
+function load(i, play = true) {
+  if (!db.has(S.queue[i])) return;
+  if (isAM()) { serial++; am('stop'); }
+  a.pause();
+  S.idx = i;
+  current = S.queue[i];
+  const t = track();
+  if (t) S.lastTrack = { id: t.id, title: t.title, artist: t.artist, album: t.album, image: t.image || '', cover: !!t.cover, stamp: t.stamp || 0, seconds: t.seconds || 0, apple: !!t.apple, nativeLocal: !!t.nativeLocal, song: t.song || '', artistId: t.artistId || '', albumId: t.albumId || '' };
+  if (t.apple || t.nativeLocal) {
+    remote = { paused: true, currentTime: 0, duration: t.seconds || 0, quality: null };
+    if (play) cloudPlay();
+  } else {
+    a.src = '/audio/' + current;
+    if (play) resume();
+  }
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album });
+  }
+  npLyricsTrackKey = '';
+  npLyricsData = null;
+  npActiveLyricIdx = -1;
+  render();
+  player();
+  save();
+}
+function resume() {
+  if (isAM()) {
+    if (!track().song && !track().nativeLocal) return;
+    if (remote.currentTime >= remote.duration || remote.duration === 0) cloudPlay();
+    else am('resume');
+    return;
+  }
+  setup();
+  a.play().catch(e => { if (e.name !== 'AbortError') note('Cannot play this file. Check its location or format.'); });
+}
+function toggle() {
+  if (!media().paused) { if (isAM()) am('pause'); else a.pause(); }
+  else if (current) resume();
+  else if (S.queue.length) load(0);
+  else if (shown.length) playAt(0);
+  else send('folder');
+}
+function next() { if (S.queue.length) load((S.idx + 1) % S.queue.length); }
+function previous() { if (media().currentTime > 4) seekTo(0); else load(Math.max(0, S.idx - 1)); }
+
+a.onended = () => { if (S.repeat === 2) load(S.idx); else if (S.idx + 1 < S.queue.length || S.repeat) next(); else player(); };
+a.onplaying = () => { S.history = [current, ...S.history.filter(id => id !== current)].slice(0, 100); save(); player(); if (page === 'recent') render(); };
+a.onpause = player;
+a.ontimeupdate = a.ondurationchange = tick;
+
+// ---- Wire Controls & Event Listeners ----
+$('seek').oninput = e => { if (media().duration) seekTo(media().duration * e.target.value / 1000); };
+$('npSeek').oninput = e => { if (media().duration) seekTo(media().duration * e.target.value / 1000); };
+$('npLyricsSeek').oninput = e => { if (media().duration) seekTo(media().duration * e.target.value / 1000); };
+const onVolInput = e => {
+  if (volumeLocked()) return;
+  S.vol = +e.target.value; a.volume = S.vol / 100; a.muted = false; cloudVolume(); player();
+};
+$('vol').oninput = onVolInput; $('vol').onchange = save;
+$('npVol').oninput = onVolInput; $('npVol').onchange = save;
+const onMuteClick = () => {
+  if (volumeLocked()) { note('Bit-perfect output keeps digital volume at 100%. Use your output device volume.'); return; }
+  a.muted = !a.muted; cloudVolume(); player();
+};
+$('mute').onclick = onMuteClick;
+$('npMute').onclick = onMuteClick;
+
+$('navBack').onclick = navBack;
+$('navFwd').onclick = navForward;
+$('queue').onclick = () => go('queue');
+$('words').onclick = () => openNowPlaying(false);
+$('lyricsQuick').onclick = () => openNowPlaying(true);
+$('miniQuality').onclick = openQualityInspector;
+$('now').onclick = () => openNowPlaying(false);
+$('now').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openNowPlaying(false); } };
+$('sound').onclick = () => openSettings('audio');
+$('settingsBtn').onclick = () => openSettings();
+$('newlist').onclick = () => editList();
+$('syncTop').onclick = () => syncAM(false);
+$('importer').onclick = e => popup(e, [['Add music folder', () => send('folder')], ['Add audio files', () => send('files')]]);
+
+$('npClose').onclick = closeNowPlaying;
+$('npLyricsToggle').onclick = () => setNpLyricsMode(!npLyricsMode);
+$('npQueueToggle').onclick = toggleNpQueue;
+$('npQueueClose').onclick = toggleNpQueue;
+$('npFsToggle').onclick = () => send('toggleFullscreen');
+$('npHeart').onclick = () => favorite(current);
+$('npArtistBtn').onclick = () => openArtistForTrack(track());
+$('npAlbumBtn').onclick = () => openAlbumForTrack(track());
+$('npMoreBtn').onclick = e => {
+  const t = track(); if (!t) return;
+  const dlEntry = getDownloadedTrack(t);
+  const items = [
+    [S.fav.includes(current) ? 'Remove from Favorites' : 'Add to Favorites', () => favorite(current)],
+    ['Go to Artist', () => openArtistForTrack(t)],
+    ['Go to Album', () => openAlbumForTrack(t)],
+    ['Audio Quality & Signal Path', () => openQualityInspector()],
+    ['Sound & Equalizer Settings', () => { closeNowPlaying(); openSettings('audio'); }]
+  ];
+  if (t.apple && !dlEntry && native.available) {
+    items.push('---', ['Download Lossless', () => downloadSong(current, 'lossless')], ['Download Hi-Res Lossless', () => downloadSong(current, 'hires')]);
+  }
+  if (dlEntry) items.push('---', ['Show downloaded file in Explorer', () => send('show:' + dlEntry.id)]);
+  popup(e, items);
+};
+
+// Static Icon Initialization
+$('brand').innerHTML = '<img width="32" height="32" src="/icon.png" alt="">Vellune<span class="ver-tag">0.7</span>';
+$('glass').innerHTML = icon('search');
+$('navBack').innerHTML = icon('back');
+$('navFwd').innerHTML = icon('fwd');
+$('sound').innerHTML = icon('eq');
+$('settingsBtn').innerHTML = icon('settings');
+$('newlist').innerHTML = icon('plus');
+$('lyricsQuick').innerHTML = icon('lyrics');
+$('words').innerHTML = icon('expand');
+$('queue').innerHTML = icon('list');
+$('importer').innerHTML = icon('plus') + 'Add music';
+$('npClose').innerHTML = icon('down');
+$('npLyricsToggle').innerHTML = icon('lyrics') + 'Lyrics';
+$('npQueueToggle').innerHTML = icon('list') + 'Up Next';
+$('npQueueClose').innerHTML = icon('close');
+$('npMoreBtn').innerHTML = icon('more');
+updateNpFullscreenIcon();
+
+$('q').onkeydown = e => { if (e.key === 'Enter' && $('q').value.trim()) searchAM($('q').value.trim()); };
+$('q').oninput = () => {
+  if (['apple', 'settings', 'amsearch'].includes(page)) page = 'library';
+  limit = 100; $('view').scrollTop = 0; render();
+};
+document.onkeydown = e => {
+  if (e.key === 'Escape') {
+    $('menu').hidden = true;
+    if (!$('modal').open && npOpen) {
+      if (npQueueOpen) toggleNpQueue();
+      else if (npLyricsMode) setNpLyricsMode(false);
+      else closeNowPlaying();
+    }
+  }
+  if (e.key === 'F11') { e.preventDefault(); send('toggleFullscreen'); return; }
+  if ($('modal').open) return;
+  if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (npOpen) closeNowPlaying(); $('q').focus(); return; }
+  if (e.target.matches('input,select,textarea')) return;
+  if (e.code === 'Space') { e.preventDefault(); toggle(); }
+  if (e.ctrlKey && e.key === 'ArrowRight') next();
+  if (e.ctrlKey && e.key === 'ArrowLeft') previous();
+};
+if ('mediaSession' in navigator) {
+  for (const [k, fn] of Object.entries({ play: resume, pause: () => isAM() ? am('pause') : a.pause(), nexttrack: next, previoustrack: previous })) {
+    navigator.mediaSession.setActionHandler(k, fn);
+  }
+}
+
+// ---- Host Message Dispatcher ----
+host.addEventListener('message', e => {
+  const m = e.data;
+  if (nativeEvent(m)) return;
+  if (['response', 'connected', 'sessionResumed', 'sessionOffline', 'disconnected', 'authExpired', 'status', 'ended', 'appleError'].includes(m.kind)) {
+    return cloudEvent(m);
+  }
+  if (m.kind === 'note') return note(m.text, m.timeout || 3200);
+  if (m.kind === 'busy' || m.kind === 'idle') {
+    scanning = m.kind === 'busy';
+    $('importer').disabled = scanning;
+    $('importer').innerHTML = icon('plus') + (scanning ? 'Importing…' : 'Add music');
+    return;
+  }
+  if (m.rows) { m.rows.forEach(t => db.set(t.id, t)); rebuildDownloadIndex(); }
+  if (m.kind === 'init') {
+    configured = !!m.configured;
+    appInfo.version = m.version || '0.7.0';
+    appInfo.downloadDir = m.downloadDir || '';
+    appInfo.defaultDownloadDir = m.defaultDownloadDir || '';
+    appInfo.dataDir = m.dataDir || '';
+    if (m.sessionSavedAt) accountInfo.savedAt = m.sessionSavedAt;
+    try { Object.assign(S, JSON.parse(m.state || '{}')); } catch {}
+    ensureSound();
+    ensureUiSettings();
+    if (configured && m.appleCache) restoreAppleCache(m.appleCache);
+    if (S.lastTrack && S.lastTrack.id && !db.has(S.lastTrack.id)) db.set(S.lastTrack.id, S.lastTrack);
+    rebuildDownloadIndex();
+    const known = id => db.has(id) || (configured && String(id).startsWith('am_'));
+    S.idx = S.queue.slice(0, S.idx + 1).filter(known).length - 1;
+    S.queue = S.queue.filter(known);
+    a.volume = S.vol / 100;
+    if (S.idx >= 0) load(S.idx, false);
+    if (!S.queue.length && !db.size && !configured) page = 'apple';
+    else page = 'library';
+    pushNavState(page, '', libraryTab, null);
+    ensureAnimLoop();
+    if (m.webFallback) note('The main web profile is busy. Vellune is using a fallback profile; reconnect Apple Music if needed.', 7000);
+  }
+  if (m.kind === 'added') {
+    note(m.rows.length + ' tracks scanned');
+    go('songs');
+    if (m.testing) send('test:start');
+  }
+  if (m.kind === 'remove') {
+    const id = m.id;
+    db.delete(id);
+    rebuildDownloadIndex();
+    S.history = S.history.filter(x => x !== id);
+    S.fav = S.fav.filter(x => x !== id);
+    S.lists.forEach(l => l.ids = l.ids.filter(x => x !== id));
+    if (current === id) { a.pause(); a.removeAttribute('src'); a.load(); current = ''; S.idx = -1; }
+    if (S.idx >= 0) S.idx -= S.queue.slice(0, S.idx).filter(x => x === id).length;
+    S.queue = S.queue.filter(x => x !== id);
+    save();
+    if (m.deletedFile) note('Deleted downloaded file.');
+  }
+  render();
+  player();
+});
+
+// ---- Automated Self-Test ----
+async function selfTest() {
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  send('test:rows ' + db.size);
+  playAt(0);
+  await wait(900);
+  send('test:play ' + a.currentTime + ' ' + a.duration + ' ' + (ctx ? ctx.state : 'noctx') + ' ' + a.error?.message);
+  a.currentTime = 2.2;
+  favorite(current);
+  // Seed rich fixture tracks + downloaded ALAC track + album + artist to test all screens
+  amSongs = importAM([
+    { type: 'library-songs', id: 'i.t1', attributes: { name: 'Midnight City', artistName: 'M83', albumName: "Hurry Up, We're Dreaming", durationInMillis: 243000, trackNumber: 2, contentRating: 'explicit', playParams: { catalogId: '1001' } } },
+    { type: 'library-songs', id: 'i.t2', attributes: { name: 'Instant Crush', artistName: 'Daft Punk', albumName: 'Random Access Memories', durationInMillis: 337000, trackNumber: 5, playParams: { catalogId: '1002' } } },
+    { type: 'library-songs', id: 'i.t3', attributes: { name: 'Starboy', artistName: 'The Weeknd', albumName: 'Starboy', durationInMillis: 230000, trackNumber: 1, playParams: { catalogId: '1003' } } }
+  ], true);
+  db.set('dl_1001', { id: 'dl_1001', nativeLocal: true, song: '1001', title: 'Midnight City', artist: 'M83', album: "Hurry Up, We're Dreaming", seconds: 243, codec: 'ALAC', actualQuality: 'hires', sampleRate: 96000, bitDepth: 24, bytes: 78500000 });
+  db.set('dl_1002', { id: 'dl_1002', nativeLocal: true, song: '1002', title: 'Instant Crush', artist: 'Daft Punk', album: 'Random Access Memories', seconds: 337, codec: 'ALAC', actualQuality: 'lossless', sampleRate: 44100, bitDepth: 16, bytes: 39200000 });
+  rebuildDownloadIndex();
+  native.available = true; native.loading = false; native.signedIn = true; native.name = 'demo@icloud.com'; native.region = 'US';
+  connected = true; configured = true; accountInfo.signedIn = true; accountInfo.verified = true; accountInfo.storefront = 'us'; accountInfo.subscriptionActive = true; accountInfo.savedAt = Date.now();
+  amLibrarySyncedAt = Date.now();
+  amAlbums = [
+    { id: 'l.alb1', catalogId: '501', isLibrary: true, title: "Hurry Up, We're Dreaming", artist: 'M83', artistId: '901', releaseDate: '2011-10-18', trackCount: 22, genre: 'Electronic', recordLabel: 'Mute', copyright: '℗ 2011 M83 Recording Inc.', audioTraits: ['hi-res-lossless', 'lossless'] },
+    { id: 'l.alb2', catalogId: '502', isLibrary: true, title: 'Random Access Memories', artist: 'Daft Punk', artistId: '902', releaseDate: '2013-05-17', trackCount: 13, genre: 'Electronic', recordLabel: 'Columbia', audioTraits: ['lossless', 'atmos'] }
+  ];
+  amLists = [{ id: 'p.example', attributes: { name: 'Late Night Synth' }, _count: 2, _songIds: ['1001', '1002'] }];
+  amPlaylistCache.set('p.example', { id: 'p.example', name: 'Late Night Synth', tracks: [db.get('am_i.t1'), db.get('am_i.t2')], syncedAt: Date.now() });
+
+  // 1) Screenshot Full-Screen Now Playing Player
+  openNowPlaying(false);
+  await wait(450);
+  send('test:shot:shot_np_player');
+  await wait(120);
+
+  // 2) Screenshot Full-Screen Now Playing Synced Lyrics (with Takt blur effect)
+  setNpLyricsMode(true);
+  await wait(500);
+  send('test:shot:shot_np_lyrics');
+  await wait(120);
+  closeNowPlaying();
+  await wait(450);
+
+  // 3) Screenshot Settings Screen (Account & Audio)
+  openSettings('account');
+  await wait(250);
+  send('test:shot:shot_settings_account');
+  await wait(120);
+  openSettings('audio');
+  await wait(250);
+  send('test:shot:shot_settings_audio');
+  await wait(120);
+
+  // 4) Screenshot Album Detail View
+  amAlbumCache.set('l.alb1', { album: amAlbums[0], tracks: [db.get('am_i.t1')], syncedAt: Date.now() });
+  await openAlbumDetail(amAlbums[0]);
+  await wait(250);
+  send('test:shot:shot_album');
+  await wait(120);
+
+  // 5) Screenshot Artist Detail View
+  amArtistCache.set('901', { artist: { id: '901', name: 'M83', genres: ['Electronic', 'Dream Pop'], origin: 'Antibes, France', bornOrFormed: '2001', bio: 'M83 is a French electronic music project formed in Antibes in 2001 by Anthony Gonzalez, renowned for cinematic synthscapes and lush atmospheric melodies.' }, topSongs: [db.get('am_i.t1')], albums: [amAlbums[0]], syncedAt: Date.now() });
+  await openArtistDetail({ id: '901', name: 'M83' });
+  await wait(250);
+  send('test:shot:shot_artist');
+  await wait(120);
+
+  // 6) Playlist cache & Library view verification
+  await openAMPlaylist(0);
+  await wait(300);
+  send('test:playlist view ' + page + ' ' + shown[0]?.title);
+  send('test:shot:shot_playlist');
+  await wait(100);
+
+  a.pause();
+  editList(current);
+  $('name').value = 'Test';
+  $('create').requestSubmit();
+  go(S.lists.length - 1);
+  send('test:playlist ' + shown.length);
+
+  go('library');
+  $('toast').hidden = true;
+  await wait(260);
+  send('test:library ' + shown.length + ' ' + shown[0]?.song);
+  S.queue = [db.get('am_i.t1').id];
+  load(0, false);
+  cloudEvent({ kind: 'status', serial: String(serial), playing: true, position: 23, duration: 243 });
+  send('test:controls ' + $('elapsed').textContent + ' ' + $('total').textContent);
+  cloudEvent({ kind: 'ended', serial: String(serial) });
+  send('test:ended ' + remote.paused);
+  go('library');
+  $('toast').hidden = true;
+  await wait(260);
+  send('test:done');
+}
+
+addEventListener('error', e => send('test:error ' + e.message + ' ' + e.lineno));
+addEventListener('unhandledrejection', e => send('test:error ' + e.reason));
+send('ready');
